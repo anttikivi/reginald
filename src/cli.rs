@@ -44,8 +44,11 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     Apply {
+        /// Only print the actions that would have run.
         #[arg(short = 'n', long)]
         dry_run: bool,
+        /// Maximum of threads to use. 0 means unlimited.
+        jobs: u8,
     },
 }
 
