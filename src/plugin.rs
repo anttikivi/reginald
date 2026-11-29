@@ -19,24 +19,6 @@ pub type ProtocolVersion = u32;
 type ManifestVersion = u32;
 type Result<T> = result::Result<T, Error>;
 
-#[derive(Debug, Default)]
-pub struct Plugin {
-    pub path: PathBuf,
-    #[expect(dead_code, reason = "will be used")]
-    manifest: Manifest,
-    name: String,
-}
-
-impl Plugin {
-    fn new(path: &Path, manifest: &Manifest) -> Self {
-        Self {
-            path: path.to_path_buf(),
-            manifest: manifest.clone(),
-            name: manifest.name().to_owned(),
-        }
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("invalid plugin name: {0}")]
@@ -50,37 +32,85 @@ pub enum Error {
     },
 }
 
-#[derive(Deserialize)]
-struct ManifestHeader {
-    manifest: ManifestVersion,
+#[derive(Debug)]
+pub struct Plugin {
+    pub manifest: Manifest,
+    pub path: PathBuf,
+    #[expect(dead_code, reason = "will be used")]
+    pub program: Program,
+}
+
+impl Plugin {
+    fn new(path: &Path, manifest: &Manifest) -> Result<Self> {
+        Ok(Self {
+            manifest: manifest.clone(),
+            path: path.to_path_buf(),
+            program: Program::new(manifest.command(), path).map_err(|e| Error::Manifest {
+                path: path.join(MANIFEST_FILE_NAME),
+                reason: e,
+            })?,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum Program {
+    #[expect(dead_code, reason = "will be used")]
+    Absolute(PathBuf),
+    #[expect(dead_code, reason = "will be used")]
+    Capability(String),
+    #[expect(dead_code, reason = "will be used")]
+    Local(PathBuf),
+}
+
+impl Program {
+    fn new(command: &[String], path: &Path) -> result::Result<Self, String> {
+        let s = command.first().ok_or("no command")?;
+
+        if PathBuf::from(s).is_absolute() {
+            return Ok(Self::Absolute(PathBuf::from(s)));
+        }
+
+        if let Some(s) = s.strip_prefix("{")
+            && let Some(s) = s.strip_suffix("}")
+        {
+            return Ok(Self::Capability(s.to_owned()));
+        }
+
+        if let Some(s) = s.strip_prefix("./") {
+            return Ok(Self::Local(path.join(s)));
+        }
+
+        Err(format!("invalid command \"{s}\""))
+    }
 }
 
 /// A parsed plugin manifest. Each of the variants represents a manifest version
 /// as they require their own handling.
 #[derive(Clone, Debug)]
-enum Manifest {
+pub enum Manifest {
     V0(ManifestFile),
 }
 
 impl Manifest {
-    fn new(path: &Path) -> Result<Self> {
-        let data = fs::read_to_string(path).map_err(|e| Error::Manifest {
-            path: path.to_path_buf(),
+    fn new(manifest_path: &Path) -> Result<Self> {
+        let data = fs::read_to_string(manifest_path).map_err(|e| Error::Manifest {
+            path: manifest_path.to_path_buf(),
             reason: e.to_string(),
         })?;
         let header: ManifestHeader = toml::from_str(&data).map_err(|e| Error::Manifest {
-            path: path.to_path_buf(),
+            path: manifest_path.to_path_buf(),
             reason: e.to_string(),
         })?;
 
         let manifest = match header.manifest {
             0 => Self::V0(toml::from_str(&data).map_err(|e| Error::Manifest {
-                path: path.to_path_buf(),
+                path: manifest_path.to_path_buf(),
                 reason: e.to_string(),
             })?),
             v => {
                 return Err(Error::Manifest {
-                    path: path.to_path_buf(),
+                    path: manifest_path.to_path_buf(),
                     reason: format!("invalid manifest version: {v}"),
                 });
             }
@@ -88,7 +118,7 @@ impl Manifest {
 
         if !manifest.protocols().contains(&version::PLUGIN_PROTOCOL) {
             return Err(Error::Manifest {
-                path: path.to_path_buf(),
+                path: manifest_path.to_path_buf(),
                 reason: format!(
                     "plugin supports protocol versions {:?}, wanted {}",
                     manifest.protocols(),
@@ -98,6 +128,12 @@ impl Manifest {
         }
 
         Ok(manifest)
+    }
+
+    fn command(&self) -> &[String] {
+        match self {
+            Self::V0(f) => &f.command,
+        }
     }
 
     fn name(&self) -> &str {
@@ -113,21 +149,24 @@ impl Manifest {
     }
 }
 
-impl Default for Manifest {
-    fn default() -> Self {
-        Self::V0(ManifestFile::default())
-    }
-}
-
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct ManifestFile {
+pub struct ManifestFile {
+    command: Vec<String>,
     #[expect(dead_code, reason = "will be used")]
     description: Option<String>,
     name: String,
     protocols: Vec<ProtocolVersion>,
+    #[expect(dead_code, reason = "will be used")]
+    #[serde(default)]
+    requires: Vec<String>,
     #[serde(rename = "manifest")]
     _manifest_version: ManifestVersion,
+}
+
+#[derive(Deserialize)]
+struct ManifestHeader {
+    manifest: ManifestVersion,
 }
 
 pub fn collect(plugins: &PluginMap, search_paths: &[PathBuf]) -> Result<Vec<Plugin>> {
@@ -146,7 +185,7 @@ pub fn collect(plugins: &PluginMap, search_paths: &[PathBuf]) -> Result<Vec<Plug
         let plugin = search_plugin(key, value, search_paths)?;
         info!(
             "found plugin \"{}\" from {}",
-            plugin.name,
+            plugin.manifest.name(),
             plugin.path.display()
         );
         found.push(plugin);
@@ -182,7 +221,7 @@ fn search_plugin(
 
             let manifest_candidate = candidate.join(MANIFEST_FILE_NAME);
             if manifest_candidate.is_file() {
-                manifest = Some((candidate, Manifest::new(&manifest_candidate)?));
+                manifest = Some((candidate.clone(), Manifest::new(&manifest_candidate)?));
                 break;
             }
         }
@@ -212,5 +251,5 @@ fn search_plugin(
     trace!("found manifest for \"{name}\" in {}", path.display());
     trace!("parsed manifest {manifest:?}");
 
-    Ok(Plugin::new(&path, &manifest))
+    Plugin::new(&path, &manifest)
 }

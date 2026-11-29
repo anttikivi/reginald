@@ -42,6 +42,34 @@ const XDG_DATA: Xdg = Xdg {
 pub type PluginMap = BTreeMap<String, Plugin>;
 type Result<T> = result::Result<T, Error>;
 
+#[derive(Error, Debug)]
+pub enum Error {
+    #[error("failed to parse {name}: {reason}")]
+    EnvironmentVariableValue { name: &'static str, reason: String },
+    #[error("failed to open config file at \"{}\"", .path.display())]
+    FileNotFound {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("no config file found, searched:{}", error::path_list(.searched))]
+    NoFile { searched: Vec<PathBuf> },
+    #[error("failed to parse config file {}", .path.display())]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+    #[error("failed to read config file {}", .path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to expand \"{value}\": {reason}")]
+    VariableExpansion { value: String, reason: String },
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Config {
@@ -113,34 +141,6 @@ impl Config {
 #[derive(Debug, Deserialize)]
 pub struct Plugin {
     pub path: Option<PathBuf>,
-}
-
-#[derive(Error, Debug)]
-pub enum Error {
-    #[error("failed to parse {name}: {reason}")]
-    EnvironmentVariableValue { name: &'static str, reason: String },
-    #[error("failed to open config file at \"{}\"", .path.display())]
-    FileNotFound {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("no config file found, searched:{}", error::path_list(.searched))]
-    NoFile { searched: Vec<PathBuf> },
-    #[error("failed to parse config file {}", .path.display())]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
-    #[error("failed to read config file {}", .path.display())]
-    Read {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-    #[error("failed to expand \"{value}\": {reason}")]
-    VariableExpansion { value: String, reason: String },
 }
 
 /// A kind of XDG base directory and its defaults as defined by the XDG Base
