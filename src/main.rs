@@ -12,7 +12,7 @@ use std::{env, process::ExitCode};
 use clap::Parser;
 use log::{debug, info, warn};
 
-use crate::{cli::Cli, config::Config, error::Error, plugin::collect};
+use crate::{cli::Cli, config::Config, error::Error};
 
 fn main() -> ExitCode {
     logger::init();
@@ -77,7 +77,7 @@ fn run() -> Result<(), Error> {
 
     logger::finish_buffering();
 
-    collect(&config);
+    let _plugins = plugin::collect(&config.plugins, config.plugin_path())?;
 
     Ok(())
 }

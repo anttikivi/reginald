@@ -2,7 +2,6 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::OsString,
-    fmt::Write as _,
     fs,
     io::{self, ErrorKind},
     iter,
@@ -16,7 +15,7 @@ use thiserror::Error;
 
 #[cfg(windows)]
 use crate::known_folder::{self, Folder};
-use crate::{cli::Cli, logger};
+use crate::{cli::Cli, error, logger};
 
 const DIRECTORY_NAME: &str = "reginald";
 #[cfg(not(windows))]
@@ -40,6 +39,7 @@ const XDG_DATA: Xdg = Xdg {
     dirs_default: &["/usr/local/share", "/usr/share"],
 };
 
+pub type PluginMap = BTreeMap<String, Plugin>;
 type Result<T> = result::Result<T, Error>;
 
 #[derive(Debug, Deserialize)]
@@ -51,9 +51,8 @@ pub struct Config {
     )]
     pub log_level: LevelFilter,
     #[serde(default)]
-    #[expect(dead_code, reason = "will be used later")]
-    pub plugins: BTreeMap<String, Plugin>,
-    pub plugin_path: Option<Vec<PathBuf>>,
+    pub plugins: PluginMap,
+    plugin_path: Option<Vec<PathBuf>>,
 }
 
 impl Config {
@@ -88,12 +87,20 @@ impl Config {
 
         Ok(config)
     }
+
+    /// The directories searched for plugins, in order of precedence.
+    pub fn plugin_path(&self) -> &[PathBuf] {
+        #[expect(clippy::expect_used, reason = "always set by Config::new")]
+        self.plugin_path
+            .as_deref()
+            .expect("plugin path is resolved by Config::new")
+    }
 }
 
+/// Configuration for a plugin in the config file.
 #[derive(Debug, Deserialize)]
 pub struct Plugin {
-    #[expect(dead_code, reason = "will be used later")]
-    path: Option<PathBuf>,
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Error, Debug)]
@@ -106,7 +113,7 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
-    #[error("no config file found, searched:{}", path_list(.searched))]
+    #[error("no config file found, searched:{}", error::path_list(.searched))]
     NoFile { searched: Vec<PathBuf> },
     #[error("failed to parse config file {}", .path.display())]
     Parse {
@@ -316,7 +323,7 @@ fn read_first(paths: Vec<PathBuf>) -> Result<(String, PathBuf)> {
     if !others.is_empty() {
         warn!(
             "multiple config files found:{}",
-            path_list(iter::once(path).chain(others))
+            error::path_list(iter::once(path).chain(others))
         );
         warn!(
             "using config file with the highest precedence: {}",
@@ -404,16 +411,6 @@ fn unique(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     }
 
     unique
-}
-
-fn path_list<P>(paths: impl IntoIterator<Item = P>) -> String
-where
-    P: AsRef<Path>,
-{
-    paths.into_iter().fold(String::new(), |mut out, p| {
-        let _ = write!(out, "\n  {}", p.as_ref().display());
-        out
-    })
 }
 
 #[cfg(test)]

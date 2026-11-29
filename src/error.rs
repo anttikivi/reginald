@@ -1,12 +1,13 @@
 use std::{
+    fmt::Write as _,
     io::{self, ErrorKind},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use thiserror::Error;
 
-use crate::config;
+use crate::{config, plugin};
 
 #[derive(Debug, Error)]
 pub enum Error {
@@ -18,6 +19,8 @@ pub enum Error {
     },
     #[error(transparent)]
     Config(#[from] config::Error),
+    #[error(transparent)]
+    Plugin(#[from] plugin::Error),
     #[error("failed to write")]
     Write(#[source] io::Error),
 }
@@ -32,8 +35,19 @@ impl Error {
             Self::Chdir { path: _, source: _ } => ExitCode::from(2),
             Self::Config(config::Error::Read { path: _, source: _ }) => ExitCode::FAILURE,
             Self::Config(_) => ExitCode::from(2),
+            Self::Plugin(_) => ExitCode::FAILURE,
             Self::Write(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
             Self::Write(_) => ExitCode::FAILURE,
         }
     }
+}
+
+pub fn path_list<P>(paths: impl IntoIterator<Item = P>) -> String
+where
+    P: AsRef<Path>,
+{
+    paths.into_iter().fold(String::new(), |mut out, p| {
+        let _ = write!(out, "\n  {}", p.as_ref().display());
+        out
+    })
 }

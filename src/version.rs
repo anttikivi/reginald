@@ -1,6 +1,8 @@
 use std::io::{self, Write};
 
-pub const PLUGIN_PROTOCOL: u32 = 0;
+use crate::plugin;
+
+pub const PLUGIN_PROTOCOL: plugin::ProtocolVersion = 0;
 
 pub const VERSION: &str = env!("REGINALD_VERSION");
 pub const COMMIT_HASH: Option<&str> = option_env!("REGINALD_COMMIT_HASH");
