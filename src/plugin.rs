@@ -25,7 +25,7 @@ pub enum Error {
     Name(String),
     #[error("invalid manifest at {}: {reason}", .path.display())]
     Manifest { path: PathBuf, reason: String },
-    #[error("plugin {name} not found, searched:{}", error::path_list(.searched))]
+    #[error("plugin \"{name}\" not found, searched:{}", error::path_list(.searched))]
     PluginNotFound {
         name: String,
         searched: Vec<PathBuf>,
@@ -130,15 +130,21 @@ impl Manifest {
         Ok(manifest)
     }
 
-    fn command(&self) -> &[String] {
+    pub fn description(&self) -> Option<&str> {
         match self {
-            Self::V0(f) => &f.command,
+            Self::V0(f) => f.description.as_deref(),
         }
     }
 
-    fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         match self {
             Self::V0(f) => &f.name,
+        }
+    }
+
+    fn command(&self) -> &[String] {
+        match self {
+            Self::V0(f) => &f.command,
         }
     }
 
@@ -153,7 +159,6 @@ impl Manifest {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ManifestFile {
     command: Vec<String>,
-    #[expect(dead_code, reason = "will be used")]
     description: Option<String>,
     name: String,
     protocols: Vec<ProtocolVersion>,

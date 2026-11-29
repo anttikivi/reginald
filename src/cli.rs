@@ -50,6 +50,8 @@ pub enum Command {
         /// Maximum of threads to use. 0 means unlimited.
         jobs: u8,
     },
+    #[command(aliases = ["ls"])]
+    List,
 }
 
 #[cfg(test)]

@@ -7,12 +7,21 @@ mod logger;
 mod plugin;
 mod version;
 
-use std::{env, process::ExitCode};
+use std::{
+    env,
+    fmt::Display,
+    io::{self, Write},
+    process::ExitCode,
+};
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use log::{debug, info, warn};
 
-use crate::{cli::Cli, config::Config, error::Error};
+use crate::{
+    cli::{Cli, Command},
+    config::Config,
+    error::Error,
+};
 
 fn main() -> ExitCode {
     logger::init();
@@ -68,6 +77,11 @@ fn run() -> Result<(), Error> {
 
     debug!("plugin protocol version: {}", version::PLUGIN_PROTOCOL);
 
+    if cli.command.is_none() {
+        Cli::command().print_help().map_err(Error::Write)?;
+        return Ok(());
+    }
+
     let (config_data, config_path) = config::read_file(config::file(&cli, |s| env::var_os(s)))?;
     let config = Config::new(&config_data, &config_path, &cli, |name| env::var_os(name))?;
 
@@ -79,6 +93,29 @@ fn run() -> Result<(), Error> {
     let plugins = plugin::collect(&config.plugins, config.plugin_path())?;
 
     debug!("collected plugins: {plugins:?}");
+
+    match cli.command {
+        Some(Command::List) => {
+            // TODO: Add option for output format.
+            if plugins.len() == 1 {
+                print_line("loaded 1 plugin")?;
+            } else {
+                print_line(format!("loaded {} plugins", plugins.len()))?;
+            }
+            let mut s = String::new();
+            for plugin in plugins {
+                s.push_str(
+                    format!("{}\t{}", plugin.manifest.name(), plugin.path.display()).as_str(),
+                );
+                if let Some(d) = plugin.manifest.description() {
+                    s.push_str(format!("\t{d}").as_str());
+                }
+                s.push('\n');
+            }
+            print(s)?;
+        }
+        _ => warn!("this subcommand is not implemented"),
+    }
 
     Ok(())
 }
@@ -93,4 +130,12 @@ fn report(e: &dyn std::error::Error) {
         cur = source.source();
     }
     eprintln!("{line}");
+}
+
+fn print(msg: impl Display) -> Result<(), Error> {
+    write!(io::stdout().lock(), "{msg}").map_err(Error::Write)
+}
+
+fn print_line(msg: impl Display) -> Result<(), Error> {
+    writeln!(io::stdout().lock(), "{msg}").map_err(Error::Write)
 }

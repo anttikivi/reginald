@@ -2,3 +2,4 @@ manifest = 0
 name = "file"
 description = "manage files, directories, and links"
 protocols = [0]
+command = ["./file"]
