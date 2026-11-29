@@ -74,10 +74,11 @@ fn run() -> Result<(), Error> {
     debug!("parsed config: {config:#?}");
 
     logger::set_level(config.log_level);
-
     logger::finish_buffering();
 
-    let _plugins = plugin::collect(&config.plugins, config.plugin_path())?;
+    let plugins = plugin::collect(&config.plugins, config.plugin_path())?;
+
+    debug!("collected plugins: {plugins:?}");
 
     Ok(())
 }
