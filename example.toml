@@ -1,3 +1,15 @@
+plugin-path = "~/.reginald/plugins"
+
 [plugins.file]
 
-# [plugins.example]
+[[override.plugins.file]]
+when = { os = "windows" }
+path = "C:\\reginald\\plugins\\file"
+
+[resources.nvim-config]
+type = "file.link"
+params = { symbolic = true, force = true, source = "~/.dotfiles/nvim", target = "~/.config/nvim" }
+
+[[override.resources.nvim-config]]
+when = { os = "windows" }
+params = { target = "%LOCALAPPDATA%\\nvim" }

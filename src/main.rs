@@ -19,7 +19,6 @@ use log::{debug, info, warn};
 
 use crate::{
     cli::{Cli, Command},
-    config::Config,
     error::Error,
 };
 
@@ -82,8 +81,7 @@ fn run() -> Result<(), Error> {
         return Ok(());
     }
 
-    let (config_data, config_path) = config::read_file(config::file(&cli, |s| env::var_os(s)))?;
-    let config = Config::new(&config_data, &config_path, &cli, |name| env::var_os(name))?;
+    let config = config::read(&cli)?;
 
     debug!("parsed config: {config:#?}");
 

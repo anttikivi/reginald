@@ -155,21 +155,28 @@ impl Manifest {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ManifestFile {
     command: Vec<String>,
     description: Option<String>,
     name: String,
+    #[expect(dead_code, reason = "will be used")]
+    os: Option<String>,
     protocols: Vec<ProtocolVersion>,
     #[expect(dead_code, reason = "will be used")]
     #[serde(default)]
     requires: Vec<String>,
+    #[expect(dead_code, reason = "will be used")]
+    resources: Vec<String>,
+    #[expect(dead_code, reason = "will be used")]
+    version: String,
     #[serde(rename = "manifest")]
     _manifest_version: ManifestVersion,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
 struct ManifestHeader {
     manifest: ManifestVersion,
 }

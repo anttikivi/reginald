@@ -93,11 +93,11 @@ impl State {
 
 /// Initializes the logger. Every message is buffered until calling
 /// [`finish_buffering`].
-#[expect(
-    clippy::expect_used,
-    reason = "`set_logger` fails only if called twice, and `init` is called once at startup"
-)]
 pub fn init() {
+    #[expect(
+        clippy::expect_used,
+        reason = "`set_logger` fails only if called twice, and `init` is called once at startup"
+    )]
     log::set_logger(&LOGGER).expect("logger is initialized once");
     log::set_max_level(LevelFilter::Trace);
 }
