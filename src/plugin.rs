@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     result,
@@ -8,10 +9,7 @@ use log::{info, trace};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::{
-    config::{self, PluginMap},
-    error, version,
-};
+use crate::{config, error, version};
 
 const MANIFEST_FILE_NAME: &str = "plugin.toml";
 
@@ -185,7 +183,10 @@ struct ManifestHeader {
 ///
 /// Returns an error if a plugin name is invalid, a plugin cannot be found in
 /// `search_paths`, or its manifest is missing or invalid.
-pub fn collect(plugins: &PluginMap, search_paths: &[PathBuf]) -> Result<Vec<Plugin>> {
+pub fn collect(
+    plugins: &BTreeMap<String, config::Plugin>,
+    search_paths: &[PathBuf],
+) -> Result<Vec<Plugin>> {
     let mut found = Vec::new();
 
     for (key, value) in plugins {

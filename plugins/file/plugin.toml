@@ -4,3 +4,4 @@ version = "0.1.0-dev"
 description = "manage files, directories, and links"
 protocols = [0]
 command = ["./file"]
+resources = []

@@ -15,7 +15,7 @@ use super::error::Result;
 pub(super) fn expand_path(
     raw: &Path,
     var: impl Fn(&str) -> Option<OsString>,
-    home: Option<&Path>,
+    home: &Path,
 ) -> Result<PathBuf> {
     let Some(s) = raw.to_str() else {
         return Err(Error::VariableExpansion {
@@ -23,7 +23,7 @@ pub(super) fn expand_path(
             reason: "not valid Unicode".into(),
         });
     };
-    expand(s, var, home, cfg!(windows), true).map(PathBuf::from)
+    expand(s, var, Some(home), cfg!(windows), true).map(PathBuf::from)
 }
 
 /// Expands environment variables in a string from the config file.

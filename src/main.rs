@@ -16,6 +16,8 @@ use thiserror::Error;
 
 use crate::cli::{Cli, Command};
 
+const HOST: config::Host = config::Host::new();
+
 #[derive(Debug, Error)]
 enum Error {
     #[error("failed to change current directory to \"{path}\"")]
@@ -28,6 +30,8 @@ enum Error {
     Cli(#[from] cli::Error),
     #[error(transparent)]
     Core(#[from] reginald::Error),
+    #[error("could not determine the home directory")]
+    Home,
     #[error("failed to write")]
     Write(#[source] io::Error),
 }
@@ -46,6 +50,7 @@ impl Error {
             }
             Self::Core(reginald::Error::Config(_)) => ExitCode::from(2),
             Self::Core(reginald::Error::Plugin(_)) => ExitCode::FAILURE,
+            Self::Home => ExitCode::FAILURE,
             Self::Write(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
             Self::Write(_) => ExitCode::FAILURE,
         }
@@ -125,9 +130,14 @@ fn run() -> Result<(), Error> {
         return Ok(());
     }
 
-    let config = config::load(&load_options, |s| env::var_os(s))?;
+    let config = config::load(
+        &load_options,
+        HOST,
+        |s| env::var_os(s),
+        &env::home_dir().ok_or(Error::Home)?,
+    )?;
 
-    debug!("parsed config: {config:#?}");
+    debug!("loaded config: {config:?}");
 
     logger::set_level(config.log_level);
     logger::finish_buffering();

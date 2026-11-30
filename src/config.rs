@@ -7,74 +7,129 @@ mod tests;
 pub use error::Error;
 
 use std::{
-    collections::BTreeMap,
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
+    fmt::{self, Display, Formatter},
+    marker::PhantomData,
     path::{Path, PathBuf},
+    result,
 };
 
-use log::LevelFilter;
-use serde::Deserialize;
+use log::{LevelFilter, debug, trace};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, DeserializeOwned, IntoDeserializer, SeqAccess, Visitor},
+};
 
 #[cfg(windows)]
 use crate::known_folder;
 use crate::log_level;
 use error::Result;
 
-pub type PluginMap = BTreeMap<String, Plugin>;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[derive(Debug)]
 pub struct Config {
-    #[serde(
-        default = "log_level::default",
-        deserialize_with = "log_level::deserialize"
-    )]
     pub log_level: LevelFilter,
-    #[serde(default)]
-    pub plugins: PluginMap,
-    plugin_path: Option<Vec<PathBuf>>,
+    pub plugins: BTreeMap<String, Plugin>,
+    plugin_path: Vec<PathBuf>,
 }
 
 impl Config {
+    /// Creates a new [`Config`] from [`RawConfig`].
     fn new(
-        data: &str,
-        path: &Path,
+        mut raw: RawConfig,
         opts: &LoadOptions,
+        host: Host,
         var: impl Fn(&str) -> Option<OsString>,
+        home: &Path,
     ) -> Result<Self> {
-        let mut config: Self = toml::from_str(data).map_err(|e| Error::Parse {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
+        let log_level = opts.log_level.unwrap_or(raw.log_level);
 
-        let home = env::home_dir();
-        for plugin in config.plugins.values_mut() {
-            if let Some(p) = &mut plugin.path {
-                *p = expand::expand_path(p, &var, home.as_deref())?;
+        if raw.plugins.contains_key("") {
+            return Err(Error::Invalid("empty plugin key".into()));
+        }
+
+        for (key, overrides) in raw.overrides.plugins {
+            let plugin = raw
+                .plugins
+                .get_mut(&key)
+                .ok_or_else(|| Error::UnknownOverride {
+                    ty: "plugin".to_string(),
+                    key,
+                })?;
+
+            if !plugin.when.matches(host) {
+                continue;
+            }
+
+            let mut active: Vec<PluginOverride> = overrides
+                .into_iter()
+                .filter(|o| o.when.matches(host))
+                .collect();
+            active.sort_by_key(|o| Reverse(o.when.size()));
+
+            for o in active {
+                #[expect(
+                    clippy::excessive_nesting,
+                    reason = "too simple to split into function"
+                )]
+                if let Some(p) = o.path {
+                    plugin.path = Some(p);
+                }
+                #[expect(
+                    clippy::excessive_nesting,
+                    reason = "too simple to split into function"
+                )]
+                if let Some(r) = o.runtimes {
+                    if o.replace {
+                        plugin.runtimes = r;
+                    } else {
+                        plugin.runtimes.extend(r);
+                    }
+                }
             }
         }
-        if let Some(paths) = &mut config.plugin_path {
-            for p in paths {
-                *p = expand::expand_path(p, &var, home.as_deref())?;
+
+        let plugins: BTreeMap<String, Plugin> = raw
+            .plugins
+            .into_iter()
+            .filter(|(_, p)| p.when.matches(host))
+            .map(|(k, p)| {
+                let path = p
+                    .path
+                    .map(|p| expand::expand_path(&p, &var, home))
+                    .transpose()?;
+                Ok((
+                    k,
+                    Plugin {
+                        path,
+                        runtimes: p.runtimes,
+                    },
+                ))
+            })
+            .collect::<Result<_>>()?;
+
+        let plugin_path = if let Some(paths) = &opts.plugin_path {
+            paths.clone()
+        } else if let Some(mut paths) = raw.plugin_path {
+            for p in &mut paths {
+                *p = expand::expand_path(p, &var, home)?;
             }
-        }
-
-        if let Some(l) = opts.log_level {
-            config.log_level = l;
-        }
-
-        if let Some(paths) = &opts.plugin_path {
-            config.plugin_path = Some(paths.clone());
-        } else if config.plugin_path.is_none() {
+            paths
+        } else {
             #[cfg(windows)]
             let paths = paths::default_plugin_path(known_folder::path);
             #[cfg(not(windows))]
             let paths = paths::default_plugin_path(var, env::home_dir());
-            config.plugin_path = Some(paths);
-        }
+            paths
+        };
 
-        Ok(config)
+        Ok(Config {
+            log_level,
+            plugins,
+            plugin_path,
+        })
     }
 
     /// The directories searched for plugins, in order of precedence.
@@ -84,18 +139,15 @@ impl Config {
         reason = "plugin_path is always set by Config::new"
     )]
     pub fn plugin_path(&self) -> &[PathBuf] {
-        #[expect(clippy::expect_used, reason = "always set by Config::new")]
-        self.plugin_path
-            .as_deref()
-            .expect("plugin path is resolved by Config::new")
+        &self.plugin_path
     }
 }
 
-/// Configuration for a plugin in the config file.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+/// Resolved configuration for a plugin.
+#[derive(Debug)]
 pub struct Plugin {
     pub path: Option<PathBuf>,
+    runtimes: BTreeMap<String, Binding>,
 }
 
 #[derive(Debug, Default)]
@@ -105,6 +157,181 @@ pub struct LoadOptions {
     pub plugin_path: Option<Vec<PathBuf>>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Host {
+    arch: Arch,
+    os: Os,
+}
+
+impl Host {
+    pub const fn new() -> Self {
+        let arch = cfg_select! {
+            target_arch = "aarch64" => Arch::Aarch64,
+            target_arch = "x86_64" => Arch::X86_64,
+            _ => {
+                return Err(Error::Host {
+                    ty: "OS",
+                    value: env::consts::OS,
+                })
+            }
+        };
+        let os = cfg_select! {
+            target_os = "linux" => Os::Linux,
+            target_os = "macos" => Os::Macos,
+            windows => Os::Windows,
+            _ => {
+                return Err(Error::Host {
+                    ty: "OS",
+                    value: env::consts::OS,
+                })
+            }
+        };
+
+        Self { arch, os }
+    }
+}
+
+/// Represents the parsed config file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawConfig {
+    #[serde(
+        default = "log_level::default",
+        deserialize_with = "log_level::deserialize"
+    )]
+    pub log_level: LevelFilter,
+    #[serde(default)]
+    pub plugins: BTreeMap<String, RawPlugin>,
+    plugin_path: Option<Vec<PathBuf>>,
+    #[serde(default, rename = "override")]
+    overrides: Overrides,
+}
+
+impl RawConfig {
+    /// Creates a new [`RawConfig`] from the given TOML string.
+    fn parse(data: &str, path: &Path) -> Result<Self> {
+        trace!("parsing the config TOML");
+
+        let config: Self = toml::from_str(data).map_err(|e| Error::Parse {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
+
+        debug!("raw config parsed: {config:?}");
+
+        Ok(config)
+    }
+}
+
+/// Configuration for a plugin in the config file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawPlugin {
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    runtimes: BTreeMap<String, Binding>,
+    #[serde(default)]
+    when: When,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Binding {
+    Path(PathBuf),
+    Resource(String),
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Overrides {
+    #[serde(default)]
+    plugins: BTreeMap<String, Vec<PluginOverride>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PluginOverride {
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    replace: bool,
+    #[serde(default)]
+    runtimes: Option<BTreeMap<String, Binding>>,
+    #[serde(default)]
+    when: When,
+}
+
+/// One of the axes of a [`When`] condition for configuration or configuration
+/// overrides.
+trait Axis: Copy + Ord + DeserializeOwned + 'static {
+    const ALL: &'static [Self];
+}
+
+/// An operating system name or family used in a [`When`] condition.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "lowercase")]
+enum Os {
+    Linux,
+    Macos,
+    Windows,
+}
+
+impl Display for Os {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Linux => "linux",
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+        })
+    }
+}
+
+impl Axis for Os {
+    const ALL: &'static [Self] = &[Self::Linux, Self::Macos, Self::Windows];
+}
+
+/// An architecture used in a [`When`] condition.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+enum Arch {
+    #[serde(rename = "aarch64")]
+    Aarch64,
+    #[serde(rename = "x86_64")]
+    X86_64,
+}
+
+impl Display for Arch {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Aarch64 => "aarch64",
+            Self::X86_64 => "x86_64",
+        })
+    }
+}
+
+impl Axis for Arch {
+    const ALL: &'static [Self] = &[Self::Aarch64, Self::X86_64];
+}
+
+/// A set of hosts and conditions. An absent axis means every value. A set that
+/// lists every value is stored as absent, so equal scopes compare equal.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename = "kebab-case")]
+struct When {
+    #[serde(default, deserialize_with = "one_or_many_axes")]
+    os: Option<BTreeSet<Os>>,
+    #[serde(default, deserialize_with = "one_or_many_axes")]
+    arch: Option<BTreeSet<Arch>>,
+}
+
+impl When {
+    /// Returns whether the given [`Host`] satisfies the [`When`] condition.
+    fn matches(&self, h: Host) -> bool {
+        axis_has(self.arch.as_ref(), h.arch) && axis_has(self.os.as_ref(), h.os)
+    }
+
+    fn size(&self) -> usize {
+        axis_size(self.arch.as_ref()) * axis_size(self.os.as_ref())
+    }
+}
+
 /// Loads the configuration file and resolves path expansion, overrides from
 /// `opts`, and default plugin paths.
 ///
@@ -112,7 +339,66 @@ pub struct LoadOptions {
 ///
 /// Returns an error if the config file cannot be found, read, or parsed, or if
 /// environment variable or tilde expansion fails.
-pub fn load(opts: &LoadOptions, var: impl Fn(&str) -> Option<OsString>) -> Result<Config> {
+pub fn load(
+    opts: &LoadOptions,
+    host: Host,
+    var: impl Fn(&str) -> Option<OsString>,
+    home: &Path,
+) -> Result<Config> {
     let (config_data, config_path) = paths::read_file(opts.config_file.clone())?;
-    Config::new(&config_data, &config_path, opts, var)
+    trace!(
+        "read the raw config data from \"{}\": {config_data}",
+        config_path.display()
+    );
+    Config::new(
+        RawConfig::parse(&config_data, &config_path)?,
+        opts,
+        host,
+        var,
+        home,
+    )
+}
+
+fn axis_has<T: Ord>(set: Option<&BTreeSet<T>>, v: T) -> bool {
+    set.is_none_or(|s| s.contains(&v))
+}
+
+fn axis_size<T: Axis>(set: Option<&BTreeSet<T>>) -> usize {
+    set.map_or(T::ALL.len(), BTreeSet::len)
+}
+
+/// Accepts `"value"` or `["value", "value2"]`.
+fn one_or_many_axes<'de, D, T>(d: D) -> result::Result<Option<BTreeSet<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Axis,
+{
+    struct V<T>(PhantomData<T>);
+
+    impl<'de, T: Axis> Visitor<'de> for V<T> {
+        type Value = BTreeSet<T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a name or a list of names")
+        }
+
+        fn visit_str<E: de::Error>(self, s: &str) -> result::Result<Self::Value, E> {
+            T::deserialize(s.into_deserializer()).map(|v| BTreeSet::from([v]))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> result::Result<Self::Value, A::Error> {
+            let mut set = BTreeSet::new();
+            while let Some(v) = seq.next_element()? {
+                set.insert(v);
+            }
+            Ok(set)
+        }
+    }
+
+    let set = d.deserialize_any(V(PhantomData))?;
+    if set.is_empty() {
+        return Err(de::Error::custom("the list is empty"));
+    }
+
+    Ok((set.len() < T::ALL.len()).then_some(set))
 }

@@ -14,6 +14,11 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    #[error("unsupported {ty}: {value}")]
+    Host { ty: String, value: String },
+    /// General error with reason if manual config validation fails.
+    #[error("invalid config data: {0}")]
+    Invalid(String),
     #[error("no config file found, searched:{}", error::path_list(.searched))]
     NoFile { searched: Vec<PathBuf> },
     #[error("failed to parse config file {}", .path.display())]
@@ -28,6 +33,8 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    #[error("override for unknown {ty} \"{key}\"")]
+    UnknownOverride { ty: String, key: String },
     #[error("failed to expand \"{value}\": {reason}")]
     VariableExpansion { value: String, reason: String },
 }
