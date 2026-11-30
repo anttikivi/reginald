@@ -8,8 +8,6 @@ pub(super) type Result<T> = result::Result<T, Error>;
 
 #[derive(Error, Debug)]
 pub enum Error {
-    #[error("failed to parse {name}: {reason}")]
-    EnvironmentVariableValue { name: &'static str, reason: String },
     #[error("failed to open config file at \"{}\"", .path.display())]
     FileNotFound {
         path: PathBuf,

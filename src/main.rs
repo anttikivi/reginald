@@ -1,26 +1,68 @@
 mod cli;
-mod config;
-mod error;
-#[cfg(windows)]
-mod known_folder;
 mod logger;
-mod plugin;
-mod version;
 
 use std::{
     env,
-    fmt::Display,
-    io::{self, Write},
+    fmt::{Display, Write as _},
+    io::{self, ErrorKind, Write},
+    path::PathBuf,
     process::ExitCode,
 };
 
 use clap::{CommandFactory, Parser};
-use log::{debug, info, warn};
+use log::{debug, error, info, warn};
+use reginald::{config, plugin, version};
+use thiserror::Error;
 
-use crate::{
-    cli::{Cli, Command},
-    error::Error,
-};
+use crate::cli::{Cli, Command};
+
+#[derive(Debug, Error)]
+enum Error {
+    #[error("failed to change current directory to \"{path}\"")]
+    Chdir {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(transparent)]
+    Cli(#[from] cli::Error),
+    #[error(transparent)]
+    Core(#[from] reginald::Error),
+    #[error("failed to write")]
+    Write(#[source] io::Error),
+}
+
+impl Error {
+    #[expect(
+        clippy::match_same_arms,
+        reason = "exit codes are assigned per error kind and only happen to match"
+    )]
+    fn exit_code(&self) -> ExitCode {
+        match self {
+            Self::Chdir { path: _, source: _ } => ExitCode::from(2),
+            Self::Cli(_) => ExitCode::from(2),
+            Self::Core(reginald::Error::Config(config::Error::Read { path: _, source: _ })) => {
+                ExitCode::FAILURE
+            }
+            Self::Core(reginald::Error::Config(_)) => ExitCode::from(2),
+            Self::Core(reginald::Error::Plugin(_)) => ExitCode::FAILURE,
+            Self::Write(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+            Self::Write(_) => ExitCode::FAILURE,
+        }
+    }
+}
+
+impl From<config::Error> for Error {
+    fn from(e: config::Error) -> Self {
+        Self::Core(e.into())
+    }
+}
+
+impl From<plugin::Error> for Error {
+    fn from(e: plugin::Error) -> Self {
+        Self::Core(e.into())
+    }
+}
 
 fn main() -> ExitCode {
     logger::init();
@@ -41,9 +83,11 @@ fn run() -> Result<(), Error> {
 
     debug!("parsed arguments: {cli:#?}");
 
+    let load_options = cli.load_options(|name| env::var_os(name))?;
+
     // Set the level early so that the buffered messages are printed at the
     // requested level even if reading the config file fails.
-    if let Some(level) = config::log_level_override(&cli, |s| env::var_os(s))? {
+    if let Some(level) = load_options.log_level {
         logger::set_level(level);
     }
 
@@ -51,7 +95,7 @@ fn run() -> Result<(), Error> {
         return version::print(cli.verbose > 0).map_err(Error::Write);
     }
 
-    for wd in config::working_directories(&cli, |s| env::var_os(s)) {
+    for wd in cli.working_directories(|s| env::var_os(s)) {
         debug!("changing directory to {}", wd.display());
         env::set_current_dir(&wd).map_err(|e| Error::Chdir {
             path: wd.clone(),
@@ -81,7 +125,7 @@ fn run() -> Result<(), Error> {
         return Ok(());
     }
 
-    let config = config::read(&cli)?;
+    let config = config::load(&load_options, |s| env::var_os(s))?;
 
     debug!("parsed config: {config:#?}");
 
@@ -112,15 +156,13 @@ fn run() -> Result<(), Error> {
             }
             print(s)?;
         }
-        _ => warn!("this subcommand is not implemented"),
+        _ => error!("this subcommand is not implemented"),
     }
 
     Ok(())
 }
 
 fn report(e: &dyn std::error::Error) {
-    use std::fmt::Write;
-
     let mut line = e.to_string();
     let mut cur = e.source();
     while let Some(source) = cur {

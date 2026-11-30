@@ -4,11 +4,7 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use clap::builder::{PossibleValuesParser, TypedValueParser};
 use log::{Level, LevelFilter, Log};
-use serde::{Deserialize, Deserializer, de};
-
-const LEVEL_NAMES: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
 
 static LOGGER: Logger = Logger {
     state: Mutex::new(State::new()),
@@ -121,26 +117,6 @@ pub fn finish_buffering() {
     }
 }
 
-pub fn parse_level_filter(s: &str) -> Result<LevelFilter, String> {
-    LEVEL_NAMES
-        .contains(&s)
-        .then(|| s.parse().ok())
-        .flatten()
-        .ok_or_else(|| format!("value \"{s}\" is not a valid log level"))
-}
-
-pub fn deserialize_level_filter<'de, D>(d: D) -> Result<LevelFilter, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let s = String::deserialize(d)?;
-    parse_level_filter(&s).map_err(de::Error::custom)
-}
-
-pub fn level_filter_parser() -> impl TypedValueParser<Value = LevelFilter> {
-    PossibleValuesParser::new(LEVEL_NAMES).try_map(|s| parse_level_filter(&s))
-}
-
 fn format_record(r: &log::Record) -> String {
     use std::fmt::Write;
 
@@ -171,42 +147,6 @@ fn format_record(r: &log::Record) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const NAMES: [(&str, LevelFilter); 6] = [
-        ("off", LevelFilter::Off),
-        ("error", LevelFilter::Error),
-        ("warn", LevelFilter::Warn),
-        ("info", LevelFilter::Info),
-        ("debug", LevelFilter::Debug),
-        ("trace", LevelFilter::Trace),
-    ];
-
-    #[test]
-    fn level_names_are_complete_and_in_order() {
-        let expected: Vec<_> = NAMES.iter().map(|(name, _)| *name).collect();
-        assert_eq!(LEVEL_NAMES, expected[..]);
-    }
-
-    #[test]
-    fn level_names_parse_to_their_filter() {
-        for (name, filter) in NAMES {
-            assert_eq!(parse_level_filter(name), Ok(filter), "{name}");
-        }
-    }
-
-    #[test]
-    fn level_names_are_case_sensitive() {
-        assert!(parse_level_filter("DEBUG").is_err());
-        assert!(parse_level_filter("Warn").is_err());
-    }
-
-    #[test]
-    fn unknown_level_names_are_rejected() {
-        assert_eq!(
-            parse_level_filter("loud"),
-            Err("value \"loud\" is not a valid log level".to_owned())
-        );
-    }
 
     fn lines(state: &mut State) -> Vec<String> {
         state.finish_buffering().unwrap().1

@@ -1,9 +1,20 @@
-use std::path::PathBuf;
+use std::{env, ffi::OsString, path::PathBuf, result};
 
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{
+    ArgAction, Parser, Subcommand,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
 use log::LevelFilter;
+use reginald::{config::LoadOptions, log_level};
+use thiserror::Error;
 
-use crate::logger;
+type Result<T> = result::Result<T, Error>;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("failed to parse {name}: {reason}")]
+    EnvironmentVariable { name: &'static str, reason: String },
+}
 
 #[derive(Debug, Parser)]
 pub struct Cli {
@@ -16,7 +27,7 @@ pub struct Cli {
     pub config_file: Option<PathBuf>,
 
     /// Set the log level.
-    #[arg(long, global = true, value_name = "LEVEL", value_parser = logger::level_filter_parser(), conflicts_with_all = ["quiet", "verbose"])]
+    #[arg(long, global = true, value_name = "LEVEL", value_parser = level_filter_parser(), conflicts_with_all = ["quiet", "verbose"])]
     pub log_level: Option<LevelFilter>,
 
     /// Search for plugin from this path. Can be specified multiple times.
@@ -41,6 +52,56 @@ pub struct Cli {
     pub working_directories: Vec<PathBuf>,
 }
 
+impl Cli {
+    pub fn load_options(&self, var: impl Fn(&str) -> Option<OsString>) -> Result<LoadOptions> {
+        let config_file = self.config_file.clone().or_else(|| {
+            var("REGINALD_CONFIG_FILE")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        });
+
+        let mut level_filter = if self.quiet {
+            Some(LevelFilter::Error)
+        } else {
+            match self.verbose {
+                0 => self.log_level,
+                1 => Some(LevelFilter::Info),
+                2 => Some(LevelFilter::Debug),
+                _ => Some(LevelFilter::Trace),
+            }
+        };
+
+        if level_filter.is_none() {
+            level_filter = log_level_from_env(&var)?;
+        }
+
+        let plugin_path = self.plugin_path.clone().or_else(|| {
+            var("REGINALD_PLUGIN_PATH")
+                .filter(|v| !v.is_empty())
+                .map(|v| env::split_paths(&v).collect())
+        });
+
+        Ok(LoadOptions {
+            config_file,
+            log_level: level_filter,
+            plugin_path,
+        })
+    }
+
+    /// Returns the directories to change into, in order: the `-C` flags, or
+    /// `REGINALD_CHDIR` if none were given.
+    pub fn working_directories(&self, var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+        if !self.working_directories.is_empty() {
+            return self.working_directories.clone();
+        }
+        var("REGINALD_CHDIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .into_iter()
+            .collect()
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     Apply {
@@ -54,11 +115,55 @@ pub enum Command {
     List,
 }
 
+fn log_level_from_env(var: impl Fn(&str) -> Option<OsString>) -> Result<Option<LevelFilter>> {
+    let name = "REGINALD_LOG_LEVEL";
+    let Some(s) = var(name).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+
+    #[expect(
+        clippy::unnecessary_debug_formatting,
+        reason = "`Debug` escapes the invalid bytes, `display` would hide them"
+    )]
+    let s = s.to_str().ok_or_else(|| Error::EnvironmentVariable {
+        name,
+        reason: format!("value {s:?} is not valid Unicode"),
+    })?;
+
+    log_level::parse(s)
+        .map(Some)
+        .map_err(|reason| Error::EnvironmentVariable { name, reason })
+}
+
+fn level_filter_parser() -> impl TypedValueParser<Value = LevelFilter> {
+    PossibleValuesParser::new(log_level::NAMES).try_map(|s| log_level::parse(&s))
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    fn cli(args: &[&str]) -> Cli {
+        Cli::try_parse_from(std::iter::once("reginald").chain(args.iter().copied())).unwrap()
+    }
+
+    fn fake_env<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |name| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| OsString::from(v))
+        }
+    }
+
+    fn load_options(args: &[&str], vars: &[(&str, &str)]) -> Result<LoadOptions> {
+        cli(args).load_options(fake_env(vars))
+    }
+
+    fn working_dirs(args: &[&str], vars: &[(&str, &str)]) -> Vec<PathBuf> {
+        cli(args).working_directories(fake_env(vars))
+    }
 
     #[test]
     fn command_definition_is_valid() {
@@ -70,18 +175,175 @@ mod tests {
     /// would break our assumptions in the future.
     #[test]
     fn chdir_flags_keep_their_order() {
-        let cli = Cli::try_parse_from(["reginald", "-C", "a", "-C", "b"]).unwrap();
+        let cli = cli(&["-C", "a", "-C", "b"]);
         assert_eq!(cli.working_directories, [PathBuf::from("a"), "b".into()]);
     }
 
     #[test]
     fn log_level_flag_is_parsed() {
-        let cli = Cli::try_parse_from(["reginald", "--log-level", "debug"]).unwrap();
+        let cli = cli(&["--log-level", "debug"]);
         assert_eq!(cli.log_level, Some(LevelFilter::Debug));
     }
 
     #[test]
     fn log_level_flag_is_case_sensitive() {
-        assert!(Cli::try_parse_from(["reginald", "--log-level", "DEBUG"]).is_err());
+        assert!(
+            Cli::try_parse_from(["reginald", "--log-level", "DEBUG"]).is_err(),
+            "uppercase log level flag should be rejected"
+        );
+    }
+
+    #[test]
+    fn defaults_without_flags_or_env() {
+        let opts = load_options(&[], &[]).unwrap();
+        assert_eq!(working_dirs(&[], &[]), Vec::<PathBuf>::new());
+        assert_eq!(opts.config_file, None);
+        assert_eq!(opts.log_level, None);
+        assert_eq!(opts.plugin_path, None);
+    }
+
+    #[test]
+    fn chdir_flag_overrides_env() {
+        let wd = working_dirs(&["-C", "flag"], &[("REGINALD_CHDIR", "env")]);
+        assert_eq!(wd, [PathBuf::from("flag")]);
+    }
+
+    #[test]
+    fn chdir_env_is_used_without_flag() {
+        let wd = working_dirs(&[], &[("REGINALD_CHDIR", "env")]);
+        assert_eq!(wd, [PathBuf::from("env")]);
+    }
+
+    #[test]
+    fn config_file_flag_overrides_env() {
+        let vars = [("REGINALD_CONFIG_FILE", "env.toml")];
+        let opts = load_options(&["-c", "flag.toml"], &vars).unwrap();
+        assert_eq!(opts.config_file, Some("flag.toml".into()));
+    }
+
+    #[test]
+    fn config_file_env_is_used_without_flag() {
+        let vars = [("REGINALD_CONFIG_FILE", "env.toml")];
+        let opts = load_options(&[], &vars).unwrap();
+        assert_eq!(opts.config_file, Some("env.toml".into()));
+    }
+
+    #[test]
+    fn empty_env_values_are_ignored() {
+        let vars = [
+            ("REGINALD_CHDIR", ""),
+            ("REGINALD_CONFIG_FILE", ""),
+            ("REGINALD_LOG_LEVEL", ""),
+            ("REGINALD_PLUGIN_PATH", ""),
+        ];
+        let opts = load_options(&[], &vars).unwrap();
+        assert_eq!(working_dirs(&[], &vars), Vec::<PathBuf>::new());
+        assert_eq!(opts.config_file, None);
+        assert_eq!(opts.log_level, None);
+        assert_eq!(opts.plugin_path, None);
+    }
+
+    #[test]
+    fn log_level_env_is_used_without_flag() {
+        let opts = load_options(&[], &[("REGINALD_LOG_LEVEL", "info")]).unwrap();
+        assert_eq!(opts.log_level, Some(LevelFilter::Info));
+    }
+
+    #[test]
+    fn log_level_flags_override_env() {
+        let vars = [("REGINALD_LOG_LEVEL", "off")];
+        for (args, level) in [
+            (&["--log-level", "info"][..], LevelFilter::Info),
+            (&["-q"], LevelFilter::Error),
+            (&["-v"], LevelFilter::Info),
+            (&["-vv"], LevelFilter::Debug),
+            (&["-vvv"], LevelFilter::Trace),
+        ] {
+            let opts = load_options(args, &vars).unwrap();
+            assert_eq!(opts.log_level, Some(level), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn verbose_count_saturates_at_trace() {
+        let opts = load_options(&["-vvvvv"], &[]).unwrap();
+        assert_eq!(opts.log_level, Some(LevelFilter::Trace));
+    }
+
+    #[test]
+    fn invalid_log_level_env_is_an_error() {
+        let err = load_options(&[], &[("REGINALD_LOG_LEVEL", "loud")]).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::EnvironmentVariable {
+                    name: "REGINALD_LOG_LEVEL",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_log_level_env_is_ignored_when_flag_is_given() {
+        let vars = [("REGINALD_LOG_LEVEL", "loud")];
+        let opts = load_options(&["-v"], &vars).unwrap();
+        assert_eq!(opts.log_level, Some(LevelFilter::Info));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_log_level_env_is_an_error() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let var = |name: &str| {
+            (name == "REGINALD_LOG_LEVEL").then(|| OsString::from_vec(b"de\xffbug".to_vec()))
+        };
+        let err = cli(&[]).load_options(var).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::EnvironmentVariable {
+                    name: "REGINALD_LOG_LEVEL",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn plugin_path_env_is_used_without_flag() {
+        let opts = load_options(&[], &[("REGINALD_PLUGIN_PATH", "env")]).unwrap();
+        assert_eq!(opts.plugin_path, Some(vec![PathBuf::from("env")]));
+    }
+
+    #[test]
+    fn plugin_path_env_is_split_at_path_separators() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let value = format!("a{sep}b");
+        let vars = [("REGINALD_PLUGIN_PATH", value.as_str())];
+        let opts = load_options(&[], &vars).unwrap();
+        assert_eq!(
+            opts.plugin_path,
+            Some(vec![PathBuf::from("a"), PathBuf::from("b")])
+        );
+    }
+
+    #[test]
+    fn plugin_path_flag_overrides_env() {
+        let vars = [("REGINALD_PLUGIN_PATH", "env")];
+        let opts = load_options(&["-P", "flag"], &vars).unwrap();
+        assert_eq!(opts.plugin_path, Some(vec![PathBuf::from("flag")]));
+    }
+
+    #[test]
+    fn plugin_path_flag_can_be_repeated() {
+        let opts = load_options(&["-P", "a", "--plugin-path", "b"], &[]).unwrap();
+        assert_eq!(
+            opts.plugin_path,
+            Some(vec![PathBuf::from("a"), PathBuf::from("b")])
+        );
     }
 }

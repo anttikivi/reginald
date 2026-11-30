@@ -12,6 +12,11 @@ pub const COMMIT_DATE: Option<&str> = option_env!("REGINALD_COMMIT_DATE");
 const TARGET: &str = env!("REGINALD_TARGET");
 const BUILD_HOST: &str = env!("REGINALD_BUILD_HOST");
 
+/// Prints version and build metadata to stdout.
+///
+/// # Errors
+///
+/// Returns an error if writing to stdout fails.
 pub fn print(verbose: bool) -> io::Result<()> {
     let mut out = io::stdout().lock();
 

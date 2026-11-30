@@ -36,7 +36,6 @@ pub enum Error {
 pub struct Plugin {
     pub manifest: Manifest,
     pub path: PathBuf,
-    #[expect(dead_code, reason = "will be used")]
     pub program: Program,
 }
 
@@ -55,11 +54,8 @@ impl Plugin {
 
 #[derive(Debug)]
 pub enum Program {
-    #[expect(dead_code, reason = "will be used")]
     Absolute(PathBuf),
-    #[expect(dead_code, reason = "will be used")]
     Capability(String),
-    #[expect(dead_code, reason = "will be used")]
     Local(PathBuf),
 }
 
@@ -130,12 +126,14 @@ impl Manifest {
         Ok(manifest)
     }
 
+    #[must_use]
     pub fn description(&self) -> Option<&str> {
         match self {
             Self::V0(f) => f.description.as_deref(),
         }
     }
 
+    #[must_use]
     pub fn name(&self) -> &str {
         match self {
             Self::V0(f) => &f.name,
@@ -181,6 +179,12 @@ struct ManifestHeader {
     manifest: ManifestVersion,
 }
 
+/// Finds and loads the manifests for all configured plugins.
+///
+/// # Errors
+///
+/// Returns an error if a plugin name is invalid, a plugin cannot be found in
+/// `search_paths`, or its manifest is missing or invalid.
 pub fn collect(plugins: &PluginMap, search_paths: &[PathBuf]) -> Result<Vec<Plugin>> {
     let mut found = Vec::new();
 

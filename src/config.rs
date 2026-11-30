@@ -18,7 +18,7 @@ use serde::Deserialize;
 
 #[cfg(windows)]
 use crate::known_folder;
-use crate::{cli::Cli, logger};
+use crate::log_level;
 use error::Result;
 
 pub type PluginMap = BTreeMap<String, Plugin>;
@@ -27,8 +27,8 @@ pub type PluginMap = BTreeMap<String, Plugin>;
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Config {
     #[serde(
-        default = "default_log_level",
-        deserialize_with = "logger::deserialize_level_filter"
+        default = "log_level::default",
+        deserialize_with = "log_level::deserialize"
     )]
     pub log_level: LevelFilter,
     #[serde(default)]
@@ -40,7 +40,7 @@ impl Config {
     fn new(
         data: &str,
         path: &Path,
-        cli: &Cli,
+        opts: &LoadOptions,
         var: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self> {
         let mut config: Self = toml::from_str(data).map_err(|e| Error::Parse {
@@ -60,16 +60,12 @@ impl Config {
             }
         }
 
-        if let Some(l) = log_level_override(cli, &var)? {
+        if let Some(l) = opts.log_level {
             config.log_level = l;
         }
 
-        let var = |name: &str| var(name).filter(|v| !v.is_empty());
-
-        if let Some(d) = &cli.plugin_path {
-            config.plugin_path = Some(d.to_owned());
-        } else if let Some(d) = var("REGINALD_PLUGIN_PATH") {
-            config.plugin_path = Some(env::split_paths(&d).collect());
+        if let Some(paths) = &opts.plugin_path {
+            config.plugin_path = Some(paths.clone());
         } else if config.plugin_path.is_none() {
             #[cfg(windows)]
             let paths = paths::default_plugin_path(known_folder::path);
@@ -82,6 +78,11 @@ impl Config {
     }
 
     /// The directories searched for plugins, in order of precedence.
+    #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "plugin_path is always set by Config::new"
+    )]
     pub fn plugin_path(&self) -> &[PathBuf] {
         #[expect(clippy::expect_used, reason = "always set by Config::new")]
         self.plugin_path
@@ -97,77 +98,21 @@ pub struct Plugin {
     pub path: Option<PathBuf>,
 }
 
-pub fn read(cli: &Cli) -> Result<Config> {
-    let (config_data, config_path) = paths::read_file(config_file(cli, |s| env::var_os(s)))?;
-    Config::new(&config_data, &config_path, cli, |name| env::var_os(name))
+#[derive(Debug, Default)]
+pub struct LoadOptions {
+    pub config_file: Option<PathBuf>,
+    pub log_level: Option<LevelFilter>,
+    pub plugin_path: Option<Vec<PathBuf>>,
 }
 
-/// Returns the directories to change into, in order: the `-C` flags, or
-/// `REGINALD_CHDIR` if none were given.
-pub fn working_directories(cli: &Cli, var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
-    if !cli.working_directories.is_empty() {
-        return cli.working_directories.clone();
-    }
-    var("REGINALD_CHDIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .into_iter()
-        .collect()
-}
-
-/// Returns the config file given with `-c` or `REGINALD_CONFIG_FILE`, or `None`
-/// to search the default locations.
-fn config_file(cli: &Cli, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    cli.config_file.clone().or_else(|| {
-        var("REGINALD_CONFIG_FILE")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    })
-}
-
-/// Resolves the log level set by the command-line flags or the environment.
-/// Returns `None` if neither sets it, in which case the level from the config
-/// file or the default level should be used.
+/// Loads the configuration file and resolves path expansion, overrides from
+/// `opts`, and default plugin paths.
 ///
-/// The flags take precedence over the environment, and the environment
-/// variable is not read at all if a flag sets the level.
-pub fn log_level_override(
-    cli: &Cli,
-    var: impl Fn(&str) -> Option<OsString>,
-) -> Result<Option<LevelFilter>> {
-    if cli.quiet {
-        return Ok(Some(LevelFilter::Error));
-    }
-
-    let flag = match cli.verbose {
-        0 => cli.log_level,
-        1 => Some(LevelFilter::Info),
-        2 => Some(LevelFilter::Debug),
-        _ => Some(LevelFilter::Trace),
-    };
-    if flag.is_some() {
-        return Ok(flag);
-    }
-
-    let name = "REGINALD_LOG_LEVEL";
-    let Some(s) = var(name).filter(|v| !v.is_empty()) else {
-        return Ok(None);
-    };
-
-    #[expect(
-        clippy::unnecessary_debug_formatting,
-        reason = "`Debug` escapes the invalid bytes, `display` would hide them"
-    )]
-    let s = s.to_str().ok_or_else(|| Error::EnvironmentVariableValue {
-        name,
-        reason: format!("value {s:?} is not valid Unicode"),
-    })?;
-
-    logger::parse_level_filter(s)
-        .map(Some)
-        .map_err(|reason| Error::EnvironmentVariableValue { name, reason })
-}
-
-const fn default_log_level() -> LevelFilter {
-    LevelFilter::Warn
+/// # Errors
+///
+/// Returns an error if the config file cannot be found, read, or parsed, or if
+/// environment variable or tilde expansion fails.
+pub fn load(opts: &LoadOptions, var: impl Fn(&str) -> Option<OsString>) -> Result<Config> {
+    let (config_data, config_path) = paths::read_file(opts.config_file.clone())?;
+    Config::new(&config_data, &config_path, opts, var)
 }
