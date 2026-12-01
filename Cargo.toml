@@ -12,13 +12,17 @@ publish = false                                               # TODO: remove whe
 
 [dependencies]
 clap = { version = "4.6.9", features = ["derive"] }
-log = "0.4.35"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 toml = { version = "1.2.3", default-features = false, features = [
   "std",
   "serde",
   "parse",
+] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = [
+  "std",
+  "registry",
 ] }
 
 [dev-dependencies]

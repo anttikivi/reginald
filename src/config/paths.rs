@@ -2,7 +2,7 @@
 use std::{env, ffi::OsString};
 use std::{fs, io::ErrorKind, iter, path::PathBuf};
 
-use log::{info, trace, warn};
+use tracing::{info, trace, warn};
 
 use super::error::{Error, Result};
 #[cfg(windows)]
@@ -62,12 +62,13 @@ impl Xdg {
                 home.filter(|h| h.is_absolute())
                     .map(|h| h.join(self.home_default))
             });
-        match user {
-            Some(d) => dirs.push(d),
-            None => warn!(
+        if let Some(d) = user {
+            dirs.push(d);
+        } else {
+            warn!(
                 "cannot determine the user directory, set {} or HOME to an absolute path",
                 self.home_var
-            ),
+            );
         }
 
         match var(self.dirs_var).filter(|v| !v.is_empty()) {
@@ -122,7 +123,7 @@ pub(super) fn default_plugin_path(
 /// used as a [`PathBuf`].
 pub(super) fn read_file(path: Option<PathBuf>) -> Result<(String, PathBuf)> {
     if let Some(p) = path {
-        trace!("trying user-supplied config file {}", p.display());
+        trace!(path = %p.display(), "trying user-supplied config file");
         return match fs::read_to_string(&p) {
             Ok(s) => Ok((s, p)),
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -146,13 +147,13 @@ fn read_first(paths: Vec<PathBuf>) -> Result<(String, PathBuf)> {
     let mut chosen = None;
     let mut others = Vec::new();
     for path in &paths {
-        trace!("trying config file {}", path.display());
+        trace!(path = %path.display(), "trying config file");
         if chosen.is_none() {
             match fs::read_to_string(path) {
                 Ok(s) => chosen = Some((s, path)),
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-                    warn!("failed to open config file at {}: {e}", path.display());
+                    warn!(path = %path.display(), error = %e, "failed to open config file");
                 }
                 Err(e) => {
                     return Err(Error::Read {
@@ -164,12 +165,12 @@ fn read_first(paths: Vec<PathBuf>) -> Result<(String, PathBuf)> {
         } else {
             match fs::exists(path) {
                 Ok(true) => {
-                    info!("found config file at {}", path.display());
+                    info!(path = %path.display(), "found config file");
                     others.push(path);
                 }
                 Ok(false) => {}
                 Err(e) => {
-                    warn!("failed to open config file at {}: {e}", path.display());
+                    warn!(path = %path.display(), error = %e, "failed to open config file");
                 }
             }
         }
@@ -185,8 +186,8 @@ fn read_first(paths: Vec<PathBuf>) -> Result<(String, PathBuf)> {
             crate::error::path_list(iter::once(path).chain(others))
         );
         warn!(
-            "using config file with the highest precedence: {}",
-            path.display()
+            path = %path.display(),
+            "using config file with the highest precedence"
         );
     }
 

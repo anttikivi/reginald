@@ -10,9 +10,9 @@ use std::{
 };
 
 use clap::{CommandFactory, Parser};
-use log::{debug, error, info, warn};
 use reginald::{config, plugin, version};
 use thiserror::Error;
+use tracing::{debug, error, info, warn};
 
 use crate::cli::{Cli, Command};
 
@@ -86,7 +86,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Error> {
     let cli = Cli::parse();
 
-    debug!("parsed arguments: {cli:?}");
+    debug!(?cli, "parsed arguments");
 
     let load_options = cli.load_options(|name| env::var_os(name))?;
 
@@ -101,29 +101,29 @@ fn run() -> Result<(), Error> {
     }
 
     for wd in cli.working_directories(|s| env::var_os(s)) {
-        debug!("changing directory to {}", wd.display());
+        debug!(path = %wd.display(), "changing directory");
         env::set_current_dir(&wd).map_err(|e| Error::Chdir {
             path: wd.clone(),
             source: e,
         })?;
     }
 
-    info!("running reginald {}", version::VERSION);
+    info!(version = version::VERSION, "running reginald");
 
     match env::current_dir() {
-        Ok(p) => info!("current directory is {}", p.display()),
-        Err(e) => warn!("failed to read the current directory: {e}"),
+        Ok(p) => info!(path = %p.display(), "current directory"),
+        Err(e) => warn!(error = %e, "failed to read the current directory"),
     }
 
     if let Some(date) = version::COMMIT_DATE {
-        debug!("commit date: {date}");
+        debug!(date, "commit date");
     }
 
     if let Some(hash) = version::COMMIT_HASH {
-        debug!("commit: {hash}");
+        debug!(hash, "commit");
     }
 
-    debug!("plugin protocol version: {}", version::PLUGIN_PROTOCOL);
+    debug!(version = version::PLUGIN_PROTOCOL, "plugin protocol");
 
     if cli.command.is_none() {
         Cli::command().print_help().map_err(Error::Write)?;
@@ -137,36 +137,33 @@ fn run() -> Result<(), Error> {
         &env::home_dir().ok_or(Error::Home)?,
     )?;
 
-    debug!("loaded config: {config:?}");
+    debug!(?config, "loaded config");
 
     logger::set_level(config.log_level());
     logger::finish_buffering();
 
     let plugins = plugin::collect(config.plugins(), config.plugin_path())?;
 
-    debug!("collected plugins: {plugins:?}");
+    debug!(?plugins, "collected plugins");
 
-    match cli.command {
-        Some(Command::List) => {
-            // TODO: Add option for output format.
-            if plugins.len() == 1 {
-                print_line("loaded 1 plugin")?;
-            } else {
-                print_line(format!("loaded {} plugins", plugins.len()))?;
-            }
-            let mut s = String::new();
-            for plugin in plugins {
-                s.push_str(
-                    format!("{}\t{}", plugin.manifest.name(), plugin.path.display()).as_str(),
-                );
-                if let Some(d) = plugin.manifest.description() {
-                    s.push_str(format!("\t{d}").as_str());
-                }
-                s.push('\n');
-            }
-            print(s)?;
+    if let Some(Command::List) = cli.command {
+        // TODO: Add option for output format.
+        if plugins.len() == 1 {
+            print_line("loaded 1 plugin")?;
+        } else {
+            print_line(format!("loaded {} plugins", plugins.len()))?;
         }
-        _ => error!("this subcommand is not implemented"),
+        let mut s = String::new();
+        for plugin in plugins {
+            s.push_str(format!("{}\t{}", plugin.manifest.name(), plugin.path.display()).as_str());
+            if let Some(d) = plugin.manifest.description() {
+                s.push_str(format!("\t{d}").as_str());
+            }
+            s.push('\n');
+        }
+        print(s)?;
+    } else {
+        error!("this subcommand is not implemented");
     }
 
     Ok(())

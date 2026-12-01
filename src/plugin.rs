@@ -5,9 +5,9 @@ use std::{
     result,
 };
 
-use log::{info, trace};
 use serde::Deserialize;
 use thiserror::Error;
+use tracing::{info, info_span, trace};
 
 use crate::{config, error, version};
 
@@ -198,13 +198,10 @@ pub fn collect(
             return Err(Error::Name(key.clone()));
         }
 
-        trace!("looking for plugin \"{key}\"");
+        let _span = info_span!("plugin", name = key).entered();
+        trace!("looking for plugin");
         let plugin = search_plugin(key, value, search_paths)?;
-        info!(
-            "found plugin \"{}\" from {}",
-            plugin.manifest.name(),
-            plugin.path.display()
-        );
+        info!(path = %plugin.path.display(), "found plugin");
         found.push(plugin);
     }
 
@@ -221,7 +218,7 @@ fn search_plugin(
     let mut searched = Vec::with_capacity(search_paths.len());
 
     if let Some(path) = plugin_config.path() {
-        trace!("looking for plugin \"{name}\" at {}", path.display());
+        trace!(path = %path.display(), "checking plugin path");
 
         let manifest_candidate = path.join(MANIFEST_FILE_NAME);
         if manifest_candidate.is_file() {
@@ -232,7 +229,7 @@ fn search_plugin(
     } else {
         for path in search_paths {
             let candidate = path.join(name);
-            trace!("looking for plugin \"{name}\" at {}", candidate.display());
+            trace!(path = %candidate.display(), "checking plugin path");
 
             searched.push(candidate.clone());
 
@@ -265,8 +262,8 @@ fn search_plugin(
         });
     }
 
-    trace!("found manifest for \"{name}\" in {}", path.display());
-    trace!("parsed manifest {manifest:?}");
+    trace!(path = %path.display(), "found manifest");
+    trace!(?manifest, "parsed manifest");
 
     Plugin::new(&path, &manifest)
 }

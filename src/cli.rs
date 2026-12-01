@@ -4,9 +4,9 @@ use clap::{
     ArgAction, Parser, Subcommand,
     builder::{PossibleValuesParser, TypedValueParser},
 };
-use log::LevelFilter;
 use reginald::{config::LoadOptions, log_level};
 use thiserror::Error;
+use tracing::level_filters::LevelFilter;
 
 type Result<T> = result::Result<T, Error>;
 
@@ -61,13 +61,13 @@ impl Cli {
         });
 
         let mut level_filter = if self.quiet {
-            Some(LevelFilter::Error)
+            Some(LevelFilter::ERROR)
         } else {
             match self.verbose {
                 0 => self.log_level,
-                1 => Some(LevelFilter::Info),
-                2 => Some(LevelFilter::Debug),
-                _ => Some(LevelFilter::Trace),
+                1 => Some(LevelFilter::INFO),
+                2 => Some(LevelFilter::DEBUG),
+                _ => Some(LevelFilter::TRACE),
             }
         };
 
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn log_level_flag_is_parsed() {
         let cli = cli(&["--log-level", "debug"]);
-        assert_eq!(cli.log_level, Some(LevelFilter::Debug));
+        assert_eq!(cli.log_level, Some(LevelFilter::DEBUG));
     }
 
     #[test]
@@ -246,18 +246,18 @@ mod tests {
     #[test]
     fn log_level_env_is_used_without_flag() {
         let opts = load_options(&[], &[("REGINALD_LOG_LEVEL", "info")]).unwrap();
-        assert_eq!(opts.log_level, Some(LevelFilter::Info));
+        assert_eq!(opts.log_level, Some(LevelFilter::INFO));
     }
 
     #[test]
     fn log_level_flags_override_env() {
         let vars = [("REGINALD_LOG_LEVEL", "off")];
         for (args, level) in [
-            (&["--log-level", "info"][..], LevelFilter::Info),
-            (&["-q"], LevelFilter::Error),
-            (&["-v"], LevelFilter::Info),
-            (&["-vv"], LevelFilter::Debug),
-            (&["-vvv"], LevelFilter::Trace),
+            (&["--log-level", "info"][..], LevelFilter::INFO),
+            (&["-q"], LevelFilter::ERROR),
+            (&["-v"], LevelFilter::INFO),
+            (&["-vv"], LevelFilter::DEBUG),
+            (&["-vvv"], LevelFilter::TRACE),
         ] {
             let opts = load_options(args, &vars).unwrap();
             assert_eq!(opts.log_level, Some(level), "{args:?}");
@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn verbose_count_saturates_at_trace() {
         let opts = load_options(&["-vvvvv"], &[]).unwrap();
-        assert_eq!(opts.log_level, Some(LevelFilter::Trace));
+        assert_eq!(opts.log_level, Some(LevelFilter::TRACE));
     }
 
     #[test]
@@ -289,7 +289,7 @@ mod tests {
     fn invalid_log_level_env_is_ignored_when_flag_is_given() {
         let vars = [("REGINALD_LOG_LEVEL", "loud")];
         let opts = load_options(&["-v"], &vars).unwrap();
-        assert_eq!(opts.log_level, Some(LevelFilter::Info));
+        assert_eq!(opts.log_level, Some(LevelFilter::INFO));
     }
 
     #[cfg(unix)]

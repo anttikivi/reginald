@@ -17,11 +17,11 @@ use std::{
     result,
 };
 
-use log::{LevelFilter, debug, info, trace};
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeOwned, IntoDeserializer, SeqAccess, Visitor},
 };
+use tracing::{debug, info, level_filters::LevelFilter, trace};
 
 #[cfg(windows)]
 use crate::known_folder;
@@ -157,13 +157,22 @@ pub struct Plugin {
 }
 
 impl Plugin {
+    #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
+    #[must_use]
     pub fn runtimes(&self) -> &BTreeMap<String, Binding> {
         &self.runtimes
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Binding {
+    Path(PathBuf),
+    Resource(String),
 }
 
 #[derive(Debug, Default)]
@@ -234,14 +243,14 @@ struct RawConfig {
 impl RawConfig {
     /// Creates a new [`RawConfig`] from the given TOML string.
     fn parse(data: &str, path: &Path) -> Result<Self> {
-        trace!("parsing the config TOML");
+        trace!(path = %path.display(), "parsing config TOML");
 
         let config: Self = toml::from_str(data).map_err(|e| Error::Parse {
             path: path.to_path_buf(),
             source: e,
         })?;
 
-        debug!("raw config parsed: {config:?}");
+        debug!(?config, "parsed raw config");
 
         Ok(config)
     }
@@ -256,13 +265,6 @@ struct RawPlugin {
     runtimes: BTreeMap<String, Binding>,
     #[serde(default)]
     when: When,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Binding {
-    Path(PathBuf),
-    Resource(String),
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -370,7 +372,7 @@ pub fn load(
     home: &Path,
 ) -> Result<Config> {
     let (config_data, config_path) = paths::read_file(opts.config_file.clone())?;
-    info!("read config file at \"{}\"", config_path.display());
+    info!(path = %config_path.display(), "read config file");
     Config::new(
         RawConfig::parse(&config_data, &config_path)?,
         opts,

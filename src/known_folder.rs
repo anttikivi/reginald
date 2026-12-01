@@ -2,7 +2,7 @@
 
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, ptr, slice};
 
-use log::warn;
+use tracing::warn;
 use windows_sys::{
     Win32::{
         Foundation::S_OK,
@@ -70,14 +70,15 @@ pub fn path(folder: Folder) -> Option<PathBuf> {
 
     if result != S_OK {
         warn!(
-            "cannot resolve known folder {folder:?}: HRESULT 0x{:08x}",
-            result.cast_unsigned()
+            ?folder,
+            hresult = format_args!("0x{:08x}", result.cast_unsigned()),
+            "cannot resolve known folder"
         );
         return None;
     }
 
     if raw.0.is_null() {
-        warn!("known folder {folder:?} resolved to a null pointer");
+        warn!(?folder, "known folder resolved to a null pointer");
         return None;
     }
 

@@ -1,5 +1,5 @@
-use log::LevelFilter;
 use serde::{Deserialize, Deserializer, de};
+use tracing::level_filters::LevelFilter;
 
 pub const NAMES: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
 
@@ -17,7 +17,7 @@ pub fn parse(s: &str) -> Result<LevelFilter, String> {
 }
 
 pub(crate) const fn default() -> LevelFilter {
-    LevelFilter::Warn
+    LevelFilter::WARN
 }
 
 pub(crate) fn deserialize<'de, D>(d: D) -> Result<LevelFilter, D::Error>
@@ -33,12 +33,12 @@ mod tests {
     use super::*;
 
     const EXPECTED: [(&str, LevelFilter); 6] = [
-        ("off", LevelFilter::Off),
-        ("error", LevelFilter::Error),
-        ("warn", LevelFilter::Warn),
-        ("info", LevelFilter::Info),
-        ("debug", LevelFilter::Debug),
-        ("trace", LevelFilter::Trace),
+        ("off", LevelFilter::OFF),
+        ("error", LevelFilter::ERROR),
+        ("warn", LevelFilter::WARN),
+        ("info", LevelFilter::INFO),
+        ("debug", LevelFilter::DEBUG),
+        ("trace", LevelFilter::TRACE),
     ];
 
     #[test]

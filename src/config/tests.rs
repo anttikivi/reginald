@@ -18,7 +18,7 @@ const DEBUG_FILE: &str = r#"log-level = "debug""#;
 fn log_level_defaults_to_warn() {
     assert_eq!(
         config("", &LoadOptions::default(), &[]).unwrap().log_level,
-        LevelFilter::Warn
+        LevelFilter::WARN
     );
 }
 
@@ -28,7 +28,7 @@ fn log_level_is_read_from_file() {
         config(DEBUG_FILE, &LoadOptions::default(), &[])
             .unwrap()
             .log_level,
-        LevelFilter::Debug
+        LevelFilter::DEBUG
     );
 }
 
@@ -43,12 +43,12 @@ fn invalid_log_level_in_file_is_a_parse_error() {
 #[test]
 fn log_level_load_option_overrides_file() {
     let opts = LoadOptions {
-        log_level: Some(LevelFilter::Info),
+        log_level: Some(LevelFilter::INFO),
         ..LoadOptions::default()
     };
     assert_eq!(
         config(DEBUG_FILE, &opts, &[]).unwrap().log_level,
-        LevelFilter::Info
+        LevelFilter::INFO
     );
 }
 
