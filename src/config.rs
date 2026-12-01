@@ -5,6 +5,7 @@ mod paths;
 mod tests;
 
 pub use error::Error;
+use toml::Table;
 
 use std::{
     cmp::Reverse,
@@ -15,11 +16,12 @@ use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
     result,
+    str::FromStr,
 };
 
 use serde::{
     Deserialize, Deserializer,
-    de::{self, DeserializeOwned, IntoDeserializer, SeqAccess, Visitor},
+    de::{self, DeserializeOwned, IntoDeserializer, SeqAccess, Unexpected, Visitor},
 };
 use tracing::{debug, info, level_filters::LevelFilter, trace};
 
@@ -33,12 +35,13 @@ pub struct Config {
     log_level: LevelFilter,
     plugin_path: Vec<PathBuf>,
     plugins: BTreeMap<String, Plugin>,
+    resources: BTreeMap<String, Resource>,
 }
 
 impl Config {
     /// Creates a new [`Config`] from [`RawConfig`].
     fn new(
-        mut raw: RawConfig,
+        raw: RawConfig,
         opts: &LoadOptions,
         host: Host,
         var: impl Fn(&str) -> Option<OsString>,
@@ -61,74 +64,14 @@ impl Config {
             paths
         };
 
-        if raw.plugins.contains_key("") {
-            return Err(Error::Invalid("empty plugin key".into()));
-        }
-
-        for (key, overrides) in raw.overrides.plugins {
-            let plugin = raw
-                .plugins
-                .get_mut(&key)
-                .ok_or_else(|| Error::UnknownOverride {
-                    ty: "plugin".to_owned(),
-                    key,
-                })?;
-
-            if !plugin.when.matches(host) {
-                continue;
-            }
-
-            let mut active: Vec<PluginOverride> = overrides
-                .into_iter()
-                .filter(|o| o.when.matches(host))
-                .collect();
-            active.sort_by_key(|o| Reverse(o.when.size()));
-
-            for o in active {
-                #[expect(
-                    clippy::excessive_nesting,
-                    reason = "too simple to split into function"
-                )]
-                if let Some(p) = o.path {
-                    plugin.path = Some(p);
-                }
-                #[expect(
-                    clippy::excessive_nesting,
-                    reason = "too simple to split into function"
-                )]
-                if let Some(r) = o.runtimes {
-                    if o.replace {
-                        plugin.runtimes = r;
-                    } else {
-                        plugin.runtimes.extend(r);
-                    }
-                }
-            }
-        }
-
-        let plugins: BTreeMap<String, Plugin> = raw
-            .plugins
-            .into_iter()
-            .filter(|(_, p)| p.when.matches(host))
-            .map(|(k, p)| {
-                let path = p
-                    .path
-                    .map(|p| expand::expand_path(&p, &var, home))
-                    .transpose()?;
-                Ok((
-                    k,
-                    Plugin {
-                        path,
-                        runtimes: p.runtimes,
-                    },
-                ))
-            })
-            .collect::<Result<_>>()?;
+        let plugins = resolve_plugins(raw.plugins, raw.overrides.plugins, host, &var, home)?;
+        let resources = resolve_resources(raw.resources, raw.overrides.resources, host)?;
 
         Ok(Config {
             log_level,
             plugin_path,
             plugins,
+            resources,
         })
     }
 
@@ -146,6 +89,11 @@ impl Config {
     #[must_use]
     pub fn plugins(&self) -> &BTreeMap<String, Plugin> {
         &self.plugins
+    }
+
+    #[must_use]
+    pub fn resources(&self) -> &BTreeMap<String, Resource> {
+        &self.resources
     }
 }
 
@@ -178,6 +126,18 @@ impl Plugin {
 pub enum Binding {
     Path(PathBuf),
     Resource(String),
+}
+
+#[derive(Debug)]
+pub struct Resource {
+    #[expect(dead_code, reason = "will be used")]
+    depends_on: Vec<String>,
+    #[expect(dead_code, reason = "will be used")]
+    params: Table,
+    #[expect(dead_code, reason = "will be used")]
+    provides: Vec<String>,
+    #[expect(dead_code, reason = "will be used")]
+    ty: (String, String),
 }
 
 #[derive(Debug, Default)]
@@ -237,6 +197,8 @@ struct RawConfig {
     plugins: BTreeMap<String, RawPlugin>,
     #[serde(default, rename = "override")]
     overrides: Overrides,
+    #[serde(default)]
+    resources: BTreeMap<String, RawResource>,
 }
 
 impl RawConfig {
@@ -266,10 +228,71 @@ struct RawPlugin {
     when: When,
 }
 
+impl RawPlugin {
+    fn apply(&mut self, o: PluginOverride) {
+        if let Some(p) = o.path {
+            self.path = Some(p);
+        }
+        if let Some(r) = o.runtimes {
+            if o.replace {
+                self.runtimes = r;
+            } else {
+                self.runtimes.extend(r);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct RawResource {
+    #[serde(default)]
+    depends_on: Vec<String>,
+    #[serde(default)]
+    params: Table,
+    #[serde(default)]
+    provides: Vec<String>,
+    #[serde(rename = "type", deserialize_with = "split_dot")]
+    ty: (String, String),
+    #[serde(default)]
+    when: When,
+}
+
+impl RawResource {
+    fn apply(&mut self, o: ResourceOverride) {
+        if let Some(d) = o.depends_on {
+            if o.replace {
+                self.depends_on = d;
+            } else {
+                self.depends_on.extend(d);
+            }
+        }
+        if let Some(p) = o.params {
+            if o.replace {
+                self.params = p;
+            } else {
+                self.params.extend(p);
+            }
+        }
+        if let Some(p) = o.provides {
+            if o.replace {
+                self.provides = p;
+            } else {
+                self.provides.extend(p);
+            }
+        }
+        if let Some(t) = o.ty {
+            self.ty = t;
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct Overrides {
     #[serde(default)]
     plugins: BTreeMap<String, Vec<PluginOverride>>,
+    #[serde(default)]
+    resources: BTreeMap<String, Vec<ResourceOverride>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -284,6 +307,22 @@ struct PluginOverride {
     when: When,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct ResourceOverride {
+    #[serde(default)]
+    depends_on: Option<Vec<String>>,
+    #[serde(default)]
+    params: Option<Table>,
+    #[serde(default)]
+    provides: Option<Vec<String>>,
+    #[serde(default)]
+    replace: bool,
+    // #[serde(rename = "type", deserialize_with = "split_dot")]
+    ty: Option<(String, String)>,
+    #[serde(default)]
+    when: When,
+}
 /// One of the axes of a [`When`] condition for configuration or configuration
 /// overrides.
 trait Axis: Copy + Ord + DeserializeOwned + 'static {
@@ -381,6 +420,108 @@ pub fn load(
     )
 }
 
+fn resolve_plugins(
+    mut raw_plugins: BTreeMap<String, RawPlugin>,
+    plugin_overrides: BTreeMap<String, Vec<PluginOverride>>,
+    host: Host,
+    var: impl Fn(&str) -> Option<OsString>,
+    home: &Path,
+) -> Result<BTreeMap<String, Plugin>> {
+    if raw_plugins.contains_key("") {
+        return Err(Error::Invalid("empty plugin key".into()));
+    }
+
+    for (key, overrides) in plugin_overrides {
+        let plugin = raw_plugins
+            .get_mut(&key)
+            .ok_or_else(|| Error::UnknownOverride {
+                ty: "plugin".to_owned(),
+                key,
+            })?;
+
+        if !plugin.when.matches(host) {
+            continue;
+        }
+
+        let mut active: Vec<PluginOverride> = overrides
+            .into_iter()
+            .filter(|o| o.when.matches(host))
+            .collect();
+        active.sort_by_key(|o| Reverse(o.when.size()));
+
+        for o in active {
+            plugin.apply(o);
+        }
+    }
+
+    raw_plugins
+        .into_iter()
+        .filter(|(_, p)| p.when.matches(host))
+        .map(|(k, p)| {
+            let path = p
+                .path
+                .map(|p| expand::expand_path(&p, &var, home))
+                .transpose()?;
+            Ok((
+                k,
+                Plugin {
+                    path,
+                    runtimes: p.runtimes,
+                },
+            ))
+        })
+        .collect::<Result<_>>()
+}
+
+fn resolve_resources(
+    mut raw_resources: BTreeMap<String, RawResource>,
+    resource_overrides: BTreeMap<String, Vec<ResourceOverride>>,
+    host: Host,
+) -> Result<BTreeMap<String, Resource>> {
+    if raw_resources.contains_key("") {
+        return Err(Error::Invalid("empty resource key".into()));
+    }
+
+    for (key, overrides) in resource_overrides {
+        let resource = raw_resources
+            .get_mut(&key)
+            .ok_or_else(|| Error::UnknownOverride {
+                ty: "resource".to_owned(),
+                key,
+            })?;
+
+        if !resource.when.matches(host) {
+            continue;
+        }
+
+        let mut active: Vec<ResourceOverride> = overrides
+            .into_iter()
+            .filter(|o| o.when.matches(host))
+            .collect();
+        active.sort_by_key(|o| Reverse(o.when.size()));
+
+        for o in active {
+            resource.apply(o);
+        }
+    }
+
+    raw_resources
+        .into_iter()
+        .filter(|(_, p)| p.when.matches(host))
+        .map(|(k, r)| {
+            Ok((
+                k,
+                Resource {
+                    depends_on: r.depends_on,
+                    params: r.params,
+                    provides: r.provides,
+                    ty: r.ty,
+                },
+            ))
+        })
+        .collect::<Result<_>>()
+}
+
 fn axis_has<T: Ord>(set: Option<&BTreeSet<T>>, v: &T) -> bool {
     set.is_none_or(|s| s.contains(v))
 }
@@ -457,4 +598,41 @@ where
     }
 
     d.deserialize_any(V).map(Some)
+}
+
+fn split_dot<'de, D, A, B>(d: D) -> result::Result<(A, B), D::Error>
+where
+    D: Deserializer<'de>,
+    A: FromStr,
+    A::Err: fmt::Display,
+    B: FromStr,
+    B::Err: fmt::Display,
+{
+    struct V<A, B>(PhantomData<(A, B)>);
+
+    impl<A, B> Visitor<'_> for V<A, B>
+    where
+        A: FromStr,
+        A::Err: fmt::Display,
+        B: FromStr,
+        B::Err: fmt::Display,
+    {
+        type Value = (A, B);
+
+        fn expecting(&self, f: &mut Formatter) -> fmt::Result {
+            f.write_str("a string containing exactly one '.'")
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> result::Result<Self::Value, E> {
+            let (a, b) = match v.split_once('.') {
+                Some((a, b)) if !b.contains('.') => (a, b),
+                _ => return Err(E::invalid_value(Unexpected::Str(v), &self)),
+            };
+            let a = a.parse().map_err(E::custom)?;
+            let b = b.parse().map_err(E::custom)?;
+            Ok((a, b))
+        }
+    }
+
+    d.deserialize_str(V(std::marker::PhantomData))
 }
