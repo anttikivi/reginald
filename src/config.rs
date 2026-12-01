@@ -195,36 +195,30 @@ pub struct Host {
 
 impl Host {
     #[must_use]
-    pub const fn new() -> Self {
-        let arch = cfg_select! {
-            target_arch = "aarch64" => Arch::Aarch64,
-            target_arch = "x86_64" => Arch::X86_64,
-            _ => {
-                return Err(Error::Host {
-                    ty: "OS",
-                    value: env::consts::OS,
-                })
-            }
-        };
-        let os = cfg_select! {
-            target_os = "linux" => Os::Linux,
-            target_os = "macos" => Os::Macos,
-            windows => Os::Windows,
-            _ => {
-                return Err(Error::Host {
-                    ty: "OS",
-                    value: env::consts::OS,
-                })
-            }
-        };
+    pub const fn current() -> Self {
+        #[cfg(target_arch = "aarch64")]
+        const ARCH: Arch = Arch::Aarch64;
+        #[cfg(target_arch = "x86_64")]
+        const ARCH: Arch = Arch::X86_64;
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        compile_error!("unsupported target architecture");
 
-        Self { arch, os }
+        #[cfg(target_os = "linux")]
+        const OS: Os = Os::Linux;
+        #[cfg(target_os = "macos")]
+        const OS: Os = Os::Macos;
+        #[cfg(windows)]
+        const OS: Os = Os::Windows;
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        compile_error!("unsupported target operating system");
+
+        Self { arch: ARCH, os: OS }
     }
 }
 
 impl Default for Host {
     fn default() -> Self {
-        Self::new()
+        Self::current()
     }
 }
 

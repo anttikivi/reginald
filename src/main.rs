@@ -10,13 +10,16 @@ use std::{
 };
 
 use clap::{CommandFactory, Parser};
-use reginald::{config, plugin, version};
+use reginald::{
+    config::{self, Host},
+    plugin, version,
+};
 use thiserror::Error;
 use tracing::{debug, error, info, warn};
 
 use crate::cli::{Cli, Command};
 
-const HOST: config::Host = config::Host::new();
+const HOST: Host = Host::current();
 
 #[derive(Debug, Error)]
 enum Error {
