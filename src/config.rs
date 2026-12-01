@@ -7,10 +7,11 @@ mod tests;
 pub use error::Error;
 use toml::Table;
 
+#[cfg(not(windows))]
+use std::env;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
-    env,
     ffi::OsString,
     fmt::{self, Display, Formatter},
     marker::PhantomData,
