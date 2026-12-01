@@ -1,0 +1,12 @@
+[package]
+name = "reginald-plugin-file"
+version = "0.1.0-dev"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "file"
+path = "src/main.rs"
+
+[lints]
+workspace = true

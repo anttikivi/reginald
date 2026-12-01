@@ -1,4 +1,4 @@
-plugin-path = "~/.reginald/plugins"
+plugin-path = "target/plugins"
 
 [plugins.file]
 

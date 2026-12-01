@@ -7,8 +7,8 @@ description = "The personal workstation valet"
 repository = "https://github.com/anttikivi/reginald"
 license = "GPL-3.0-or-later"
 build = "build.rs"
-exclude = [".cargo", ".github", "deny.toml", "renovate.json"]
-publish = false                                               # TODO: remove when ready to publish
+exclude = [".cargo", ".github", "deny.toml", "plugins", "renovate.json"]
+publish = false                                                          # TODO: remove when ready to publish
 
 [dependencies]
 clap = { version = "4.6.9", features = ["derive"] }
@@ -46,13 +46,14 @@ windows-sys = { version = "0.61.2", features = [
 workspace = true
 
 [workspace]
-members = [".", "xtask"]
+members = [".", "plugins/file", "xtask"]
+default-members = ["."]
 
 [workspace.lints.rust]
 unsafe_code = "deny"
-missing_docs = "allow"    # "warn" if we add a library for some reason
+missing_docs = "allow"    # "warn" if we add a public library for some reason
 unused_must_use = "warn"
-unreachable_pub = "allow" # "warn" if we add a library for some reason
+unreachable_pub = "allow" # "warn" if we add a public library for some reason
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
