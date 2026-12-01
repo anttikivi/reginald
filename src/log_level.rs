@@ -28,6 +28,13 @@ where
     parse(&s).map_err(de::Error::custom)
 }
 
+pub(crate) fn deserialize_option<'de, D>(d: D) -> Result<Option<LevelFilter>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserialize(d).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,6 +14,7 @@ use std::{
     ffi::OsString,
     fmt::{self, Display, Formatter},
     marker::PhantomData,
+    mem,
     path::{Path, PathBuf},
     result,
     str::FromStr,
@@ -41,31 +42,22 @@ pub struct Config {
 impl Config {
     /// Creates a new [`Config`] from [`RawConfig`].
     fn new(
-        raw: RawConfig,
+        mut raw: RawConfig,
         opts: &LoadOptions,
         host: Host,
         var: impl Fn(&str) -> Option<OsString>,
         home: &Path,
     ) -> Result<Self> {
+        let overrides = mem::take(&mut raw.overrides);
+        for o in active_overrides(overrides.global, host, |o| &o.when) {
+            raw.apply(o);
+        }
+
         let log_level = opts.log_level.unwrap_or(raw.log_level);
-
-        let plugin_path = if let Some(paths) = &opts.plugin_path {
-            paths.clone()
-        } else if let Some(mut paths) = raw.plugin_path {
-            for p in &mut paths {
-                *p = expand::expand_path(p, &var, home)?;
-            }
-            paths
-        } else {
-            #[cfg(windows)]
-            let paths = paths::default_plugin_path(known_folder::path);
-            #[cfg(not(windows))]
-            let paths = paths::default_plugin_path(&var, env::home_dir());
-            paths
-        };
-
-        let plugins = resolve_plugins(raw.plugins, raw.overrides.plugins, host, &var, home)?;
-        let resources = resolve_resources(raw.resources, raw.overrides.resources, host)?;
+        let plugin_path =
+            resolve_plugin_path(raw.plugin_path, opts.plugin_path.as_deref(), &var, home)?;
+        let plugins = resolve_plugins(raw.plugins, overrides.plugins, host, &var, home)?;
+        let resources = resolve_resources(raw.resources, overrides.resources, host)?;
 
         Ok(Config {
             log_level,
@@ -130,13 +122,13 @@ pub enum Binding {
 
 #[derive(Debug)]
 pub struct Resource {
-    #[expect(dead_code, reason = "will be used")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     depends_on: Vec<String>,
-    #[expect(dead_code, reason = "will be used")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     params: Table,
-    #[expect(dead_code, reason = "will be used")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     provides: Vec<String>,
-    #[expect(dead_code, reason = "will be used")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     ty: (String, String),
 }
 
@@ -215,6 +207,19 @@ impl RawConfig {
 
         Ok(config)
     }
+
+    fn apply(&mut self, o: GlobalOverride) {
+        if let Some(l) = o.log_level {
+            self.log_level = l;
+        }
+        if let Some(p) = o.plugin_path {
+            if o.replace.contains(&GlobalField::PluginPath) {
+                self.plugin_path = Some(p);
+            } else {
+                self.plugin_path.get_or_insert_default().extend(p);
+            }
+        }
+    }
 }
 
 /// Configuration for a plugin in the config file.
@@ -234,7 +239,7 @@ impl RawPlugin {
             self.path = Some(p);
         }
         if let Some(r) = o.runtimes {
-            if o.replace {
+            if o.replace.contains(&PluginField::Runtimes) {
                 self.runtimes = r;
             } else {
                 self.runtimes.extend(r);
@@ -261,21 +266,21 @@ struct RawResource {
 impl RawResource {
     fn apply(&mut self, o: ResourceOverride) {
         if let Some(d) = o.depends_on {
-            if o.replace {
+            if o.replace.contains(&ResourceField::DependsOn) {
                 self.depends_on = d;
             } else {
                 self.depends_on.extend(d);
             }
         }
         if let Some(p) = o.params {
-            if o.replace {
+            if o.replace.contains(&ResourceField::Params) {
                 self.params = p;
             } else {
                 self.params.extend(p);
             }
         }
         if let Some(p) = o.provides {
-            if o.replace {
+            if o.replace.contains(&ResourceField::Provides) {
                 self.provides = p;
             } else {
                 self.provides.extend(p);
@@ -288,7 +293,10 @@ impl RawResource {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Overrides {
+    #[serde(default)]
+    global: Vec<GlobalOverride>,
     #[serde(default)]
     plugins: BTreeMap<String, Vec<PluginOverride>>,
     #[serde(default)]
@@ -296,11 +304,25 @@ struct Overrides {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct GlobalOverride {
+    #[serde(default, deserialize_with = "log_level::deserialize_option")]
+    log_level: Option<LevelFilter>,
+    #[serde(default, deserialize_with = "one_or_many_paths")]
+    plugin_path: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    replace: Replace<GlobalField>,
+    #[serde(default)]
+    when: When,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct PluginOverride {
     #[serde(default)]
     path: Option<PathBuf>,
     #[serde(default)]
-    replace: bool,
+    replace: Replace<PluginField>,
     #[serde(default)]
     runtimes: Option<BTreeMap<String, Binding>>,
     #[serde(default)]
@@ -317,11 +339,95 @@ struct ResourceOverride {
     #[serde(default)]
     provides: Option<Vec<String>>,
     #[serde(default)]
-    replace: bool,
-    // #[serde(rename = "type", deserialize_with = "split_dot")]
+    replace: Replace<ResourceField>,
+    #[serde(default, rename = "type", deserialize_with = "split_dot_option")]
     ty: Option<(String, String)>,
     #[serde(default)]
     when: When,
+}
+
+/// Which mergeable fields an override replaces instead of extending.
+#[derive(Debug, Default)]
+enum Replace<T> {
+    #[default]
+    None,
+    All,
+    Fields(BTreeSet<T>),
+}
+
+impl<T: Ord> Replace<T> {
+    fn contains(&self, field: &T) -> bool {
+        match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Fields(fields) => fields.contains(field),
+        }
+    }
+}
+
+struct ReplaceVisitor<T>(PhantomData<T>);
+
+impl<'de, T> Visitor<'de> for ReplaceVisitor<T>
+where
+    T: Ord + DeserializeOwned,
+{
+    type Value = Replace<T>;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a boolean, a field name, or a list of field names")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> result::Result<Self::Value, E> {
+        Ok(if v { Replace::All } else { Replace::None })
+    }
+
+    fn visit_str<E: de::Error>(self, s: &str) -> result::Result<Self::Value, E> {
+        T::deserialize(s.into_deserializer()).map(|f| Replace::Fields(BTreeSet::from([f])))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> result::Result<Self::Value, A::Error> {
+        let mut fields = BTreeSet::new();
+        while let Some(f) = seq.next_element()? {
+            fields.insert(f);
+        }
+        Ok(if fields.is_empty() {
+            Replace::None
+        } else {
+            Replace::Fields(fields)
+        })
+    }
+}
+
+impl<'de, T> Deserialize<'de> for Replace<T>
+where
+    T: Ord + DeserializeOwned,
+{
+    fn deserialize<D>(d: D) -> result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        d.deserialize_any(ReplaceVisitor(PhantomData))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "kebab-case")]
+enum GlobalField {
+    PluginPath,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "kebab-case")]
+enum PluginField {
+    Runtimes,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "kebab-case")]
+enum ResourceField {
+    DependsOn,
+    Params,
+    Provides,
 }
 /// One of the axes of a [`When`] condition for configuration or configuration
 /// overrides.
@@ -377,7 +483,7 @@ impl Axis for Arch {
 /// A set of hosts and conditions. An absent axis means every value. A set that
 /// lists every value is stored as absent, so equal scopes compare equal.
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields, rename = "kebab-case")]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct When {
     #[serde(default, deserialize_with = "one_or_many_axes")]
     os: Option<BTreeSet<Os>>,
@@ -420,6 +526,37 @@ pub fn load(
     )
 }
 
+fn active_overrides<T>(overrides: Vec<T>, host: Host, when: impl Fn(&T) -> &When) -> Vec<T> {
+    let mut active: Vec<T> = overrides
+        .into_iter()
+        .filter(|o| when(o).matches(host))
+        .collect();
+    active.sort_by_key(|o| Reverse(when(o).size()));
+    active
+}
+
+fn resolve_plugin_path(
+    raw_plugin_path: Option<Vec<PathBuf>>,
+    opts_plugin_path: Option<&[PathBuf]>,
+    var: impl Fn(&str) -> Option<OsString>,
+    home: &Path,
+) -> Result<Vec<PathBuf>> {
+    if let Some(paths) = opts_plugin_path {
+        Ok(paths.to_vec())
+    } else if let Some(mut paths) = raw_plugin_path {
+        for p in &mut paths {
+            *p = expand::expand_path(p, &var, home)?;
+        }
+        Ok(paths)
+    } else {
+        #[cfg(windows)]
+        let paths = paths::default_plugin_path(known_folder::path);
+        #[cfg(not(windows))]
+        let paths = paths::default_plugin_path(&var, env::home_dir());
+        Ok(paths)
+    }
+}
+
 fn resolve_plugins(
     mut raw_plugins: BTreeMap<String, RawPlugin>,
     plugin_overrides: BTreeMap<String, Vec<PluginOverride>>,
@@ -443,13 +580,7 @@ fn resolve_plugins(
             continue;
         }
 
-        let mut active: Vec<PluginOverride> = overrides
-            .into_iter()
-            .filter(|o| o.when.matches(host))
-            .collect();
-        active.sort_by_key(|o| Reverse(o.when.size()));
-
-        for o in active {
+        for o in active_overrides(overrides, host, |o| &o.when) {
             plugin.apply(o);
         }
     }
@@ -494,13 +625,7 @@ fn resolve_resources(
             continue;
         }
 
-        let mut active: Vec<ResourceOverride> = overrides
-            .into_iter()
-            .filter(|o| o.when.matches(host))
-            .collect();
-        active.sort_by_key(|o| Reverse(o.when.size()));
-
-        for o in active {
+        for o in active_overrides(overrides, host, |o| &o.when) {
             resource.apply(o);
         }
     }
@@ -635,4 +760,15 @@ where
     }
 
     d.deserialize_str(V(std::marker::PhantomData))
+}
+
+fn split_dot_option<'de, D, A, B>(d: D) -> result::Result<Option<(A, B)>, D::Error>
+where
+    D: Deserializer<'de>,
+    A: FromStr,
+    A::Err: fmt::Display,
+    B: FromStr,
+    B::Err: fmt::Display,
+{
+    split_dot(d).map(Some)
 }
