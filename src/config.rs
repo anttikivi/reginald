@@ -223,6 +223,7 @@ struct RawConfig {
         deserialize_with = "log_level::deserialize"
     )]
     log_level: LevelFilter,
+    #[serde(default, deserialize_with = "one_or_many_paths")]
     plugin_path: Option<Vec<PathBuf>>,
     #[serde(default)]
     plugins: BTreeMap<String, RawPlugin>,
@@ -421,4 +422,38 @@ where
     }
 
     Ok((set.len() < T::ALL.len()).then_some(set))
+}
+
+/// Accepts `"path"` or `["path1", "path2"]`.
+fn one_or_many_paths<'de, D>(d: D) -> result::Result<Option<Vec<PathBuf>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct V;
+
+    impl<'de> Visitor<'de> for V {
+        type Value = Vec<PathBuf>;
+
+        fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            f.write_str("a path or a list of paths")
+        }
+
+        fn visit_str<E: de::Error>(self, s: &str) -> result::Result<Self::Value, E> {
+            Ok(vec![PathBuf::from(s)])
+        }
+
+        fn visit_string<E: de::Error>(self, s: String) -> result::Result<Self::Value, E> {
+            Ok(vec![PathBuf::from(s)])
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> result::Result<Self::Value, A::Error> {
+            let mut paths = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(path) = seq.next_element()? {
+                paths.push(path);
+            }
+            Ok(paths)
+        }
+    }
+
+    d.deserialize_any(V).map(Some)
 }
