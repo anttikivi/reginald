@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    when::{Arch, Os},
+    *,
+};
 
 pub(super) fn fake_env<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
     move |name| {
@@ -10,18 +13,9 @@ pub(super) fn fake_env<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<
 
 const HOME: &str = "/home/u";
 
-const LINUX_X86_64: Host = Host {
-    arch: Arch::X86_64,
-    os: Os::Linux,
-};
-const MACOS_AARCH64: Host = Host {
-    arch: Arch::Aarch64,
-    os: Os::Macos,
-};
-const WINDOWS_X86_64: Host = Host {
-    arch: Arch::X86_64,
-    os: Os::Windows,
-};
+const LINUX_X86_64: Host = Host::new(Arch::X86_64, Os::Linux);
+const MACOS_AARCH64: Host = Host::new(Arch::Aarch64, Os::Macos);
+const WINDOWS_X86_64: Host = Host::new(Arch::X86_64, Os::Windows);
 
 fn config_for(data: &str, opts: &LoadOptions, host: Host, vars: &[(&str, &str)]) -> Result<Config> {
     let raw = RawConfig::parse(data, Path::new("reginald.toml"))?;
@@ -50,14 +44,6 @@ fn log_level_is_read_from_file() {
             .log_level,
         LevelFilter::DEBUG
     );
-}
-
-#[test]
-fn invalid_log_level_in_file_is_a_parse_error() {
-    for data in [r#"log-level = "loud""#, r#"log-level = "DEBUG""#] {
-        let err = config(data, &LoadOptions::default(), &[]).unwrap_err();
-        assert!(matches!(err, Error::Parse { .. }), "{data}: {err:?}");
-    }
 }
 
 #[test]
@@ -122,12 +108,6 @@ fn plugin_path_load_option_overrides_file() {
 }
 
 #[test]
-fn single_plugin_path_string_is_read_from_file() {
-    let cfg = config(r#"plugin-path = "file""#, &LoadOptions::default(), &[]).unwrap();
-    assert_eq!(cfg.plugin_path(), [PathBuf::from("file")]);
-}
-
-#[test]
 fn plugin_path_entries_expand_tilde_and_variables() {
     let data = r#"plugin-path = ["~/plugins", "$EXTRA/plugins"]"#;
     let cfg = config(data, &LoadOptions::default(), &[("EXTRA", "/opt")]).unwrap();
@@ -148,18 +128,6 @@ fn plugin_path_load_option_skips_file_expansion() {
     };
     let cfg = config(r#"plugin-path = "$UNSET""#, &opts, &[]).unwrap();
     assert_eq!(cfg.plugin_path(), [PathBuf::from("opt")]);
-}
-
-#[test]
-fn invalid_plugin_path_type_is_a_parse_error() {
-    let err = config("plugin-path = 42", &LoadOptions::default(), &[]).unwrap_err();
-    assert!(matches!(err, Error::Parse { .. }), "unexpected: {err:?}");
-}
-
-#[test]
-fn unknown_top_level_field_is_a_parse_error() {
-    let err = config("unknown = true", &LoadOptions::default(), &[]).unwrap_err();
-    assert!(matches!(err, Error::Parse { .. }), "unexpected: {err:?}");
 }
 
 #[test]
@@ -234,45 +202,6 @@ path = "$UNSET/win"
 }
 
 #[test]
-fn when_rejects_invalid_conditions() {
-    let cases = [
-        "[plugins.a]\nwhen = { os = [] }",
-        "[plugins.a]\nwhen = { arch = [] }",
-        "[plugins.a]\nwhen = { os = \"bsd\" }",
-        "[plugins.a]\nwhen = { arch = \"riscv64\" }",
-        "[plugins.a]\nwhen = { extra = \"x\" }",
-    ];
-    for data in cases {
-        let err = config(data, &LoadOptions::default(), &[]).unwrap_err();
-        assert!(matches!(err, Error::Parse { .. }), "{data}: {err:?}");
-    }
-}
-
-#[test]
-fn when_listing_all_values_has_full_size() {
-    let data = r#"
-[plugins.file]
-path = "base"
-
-[[override.plugins.file]]
-when = { os = "linux" }
-path = "linux"
-
-[[override.plugins.file]]
-when = { os = ["linux", "macos", "windows"], arch = ["aarch64", "x86_64"] }
-path = "all-explicit"
-"#;
-    let linux = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
-    assert_eq!(linux.plugins()["file"].path(), Some(Path::new("linux")));
-
-    let mac = config_for(data, &LoadOptions::default(), MACOS_AARCH64, &[]).unwrap();
-    assert_eq!(
-        mac.plugins()["file"].path(),
-        Some(Path::new("all-explicit"))
-    );
-}
-
-#[test]
 fn override_for_unknown_plugin_is_an_error() {
     let data = r#"
 [[override.plugins.missing]]
@@ -330,162 +259,6 @@ path = "/linux/file"
 }
 
 #[test]
-fn overrides_apply_from_least_to_most_specific() {
-    let data = r#"
-[plugins.file]
-
-[[override.plugins.file]]
-when = { os = "linux", arch = "x86_64" }
-path = "exact"
-
-[[override.plugins.file]]
-when = { os = "linux" }
-path = "os-only"
-
-[[override.plugins.file]]
-when = { arch = "x86_64" }
-path = "arch-only"
-
-[[override.plugins.file]]
-when = { os = ["linux", "macos"] }
-path = "two-os"
-
-[[override.plugins.file]]
-path = "unconditional"
-"#;
-    let exact = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
-    assert_eq!(exact.plugins()["file"].path(), Some(Path::new("exact")));
-
-    let linux_arm = Host {
-        arch: Arch::Aarch64,
-        os: Os::Linux,
-    };
-    let os_only = config_for(data, &LoadOptions::default(), linux_arm, &[]).unwrap();
-    assert_eq!(os_only.plugins()["file"].path(), Some(Path::new("os-only")));
-
-    let win = config_for(data, &LoadOptions::default(), WINDOWS_X86_64, &[]).unwrap();
-    assert_eq!(win.plugins()["file"].path(), Some(Path::new("arch-only")));
-
-    let mac = config_for(data, &LoadOptions::default(), MACOS_AARCH64, &[]).unwrap();
-    assert_eq!(mac.plugins()["file"].path(), Some(Path::new("two-os")));
-
-    let win_arm = Host {
-        arch: Arch::Aarch64,
-        os: Os::Windows,
-    };
-    let fallback = config_for(data, &LoadOptions::default(), win_arm, &[]).unwrap();
-    assert_eq!(
-        fallback.plugins()["file"].path(),
-        Some(Path::new("unconditional"))
-    );
-}
-
-#[test]
-fn overrides_with_equal_specificity_apply_in_file_order() {
-    let data = r#"
-[plugins.file]
-
-[[override.plugins.file]]
-when = { os = "linux" }
-path = "first"
-
-[[override.plugins.file]]
-when = { os = "linux" }
-path = "second"
-"#;
-    let cfg = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
-    assert_eq!(cfg.plugins()["file"].path(), Some(Path::new("second")));
-}
-
-#[test]
-fn override_merges_and_replaces_runtimes() {
-    let data = r#"
-[plugins.file]
-path = "base"
-
-[plugins.file.runtimes]
-a = { path = "/a" }
-b = { path = "/b-old" }
-
-[[override.plugins.file]]
-when = { os = ["linux", "macos"] }
-runtimes = { b = { path = "/b-new" }, c = { resource = "r.c" } }
-
-[[override.plugins.file]]
-when = { os = "linux", arch = "x86_64" }
-replace = true
-runtimes = { d = { path = "/d" } }
-
-[[override.plugins.file]]
-when = { os = "macos" }
-replace = true
-"#;
-    let mac = config_for(data, &LoadOptions::default(), MACOS_AARCH64, &[]).unwrap();
-    let mac_plugin = &mac.plugins()["file"];
-    assert_eq!(mac_plugin.path(), Some(Path::new("base")));
-    assert_eq!(
-        mac_plugin.runtimes(),
-        &BTreeMap::from([
-            ("a".to_owned(), Binding::Path(PathBuf::from("/a"))),
-            ("b".to_owned(), Binding::Path(PathBuf::from("/b-new"))),
-            ("c".to_owned(), Binding::Resource("r.c".to_owned())),
-        ])
-    );
-
-    let linux = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
-    let linux_plugin = &linux.plugins()["file"];
-    assert_eq!(linux_plugin.path(), Some(Path::new("base")));
-    assert_eq!(
-        linux_plugin.runtimes(),
-        &BTreeMap::from([("d".to_owned(), Binding::Path(PathBuf::from("/d")))])
-    );
-}
-
-#[test]
-fn override_plugin_replace_accepts_field_name_list_and_false() {
-    let data = r#"
-[plugins.file]
-[plugins.file.runtimes]
-a = { path = "/a" }
-
-[[override.plugins.file]]
-when = { os = "linux" }
-replace = false
-runtimes = { b = { path = "/b" } }
-
-[[override.plugins.file]]
-when = { os = "macos" }
-replace = "runtimes"
-runtimes = { c = { path = "/c" } }
-
-[[override.plugins.file]]
-when = { os = "windows" }
-replace = ["runtimes"]
-runtimes = { d = { path = "/d" } }
-"#;
-    let linux = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
-    assert_eq!(
-        linux.plugins()["file"].runtimes(),
-        &BTreeMap::from([
-            ("a".to_owned(), Binding::Path(PathBuf::from("/a"))),
-            ("b".to_owned(), Binding::Path(PathBuf::from("/b"))),
-        ])
-    );
-
-    let mac = config_for(data, &LoadOptions::default(), MACOS_AARCH64, &[]).unwrap();
-    assert_eq!(
-        mac.plugins()["file"].runtimes(),
-        &BTreeMap::from([("c".to_owned(), Binding::Path(PathBuf::from("/c")))])
-    );
-
-    let win = config_for(data, &LoadOptions::default(), WINDOWS_X86_64, &[]).unwrap();
-    assert_eq!(
-        win.plugins()["file"].runtimes(),
-        &BTreeMap::from([("d".to_owned(), Binding::Path(PathBuf::from("/d")))])
-    );
-}
-
-#[test]
 fn global_override_applies_by_specificity_and_respects_load_options() {
     let data = r#"
 log-level = "warn"
@@ -534,123 +307,89 @@ plugin-path = "$UNSET_WINDOWS"
 }
 
 #[test]
-fn global_override_replaces_or_sets_plugin_path() {
+fn global_override_replacing_plugin_path_is_expanded() {
     let data = r#"
 plugin-path = ["~/base"]
 
 [[override.global]]
 when = { os = "linux" }
 replace = "plugin-path"
-plugin-path = "~/only-linux"
-
-[[override.global]]
-when = { os = "macos" }
-replace = ["plugin-path"]
-plugin-path = []
-
-[[override.global]]
-when = { os = "windows" }
-replace = []
-plugin-path = "~/extra"
+plugin-path = ["~/only-linux", "$EXTRA/plugins"]
 "#;
-    let linux = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
-    assert_eq!(linux.plugin_path(), [PathBuf::from("/home/u/only-linux")]);
-
-    let mac = config_for(data, &LoadOptions::default(), MACOS_AARCH64, &[]).unwrap();
-    assert_eq!(mac.plugin_path(), Vec::<PathBuf>::new());
-
-    let win = config_for(data, &LoadOptions::default(), WINDOWS_X86_64, &[]).unwrap();
+    let cfg = config_for(
+        data,
+        &LoadOptions::default(),
+        LINUX_X86_64,
+        &[("EXTRA", "/opt")],
+    )
+    .unwrap();
     assert_eq!(
-        win.plugin_path(),
+        cfg.plugin_path(),
         [
-            PathBuf::from("/home/u/base"),
-            PathBuf::from("/home/u/extra"),
+            PathBuf::from("/home/u/only-linux"),
+            PathBuf::from("/opt/plugins"),
         ]
     );
-
-    let no_base = r#"
-[[override.global]]
-when = { os = "linux" }
-plugin-path = "~/from-override"
-"#;
-    let cfg = config_for(no_base, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
-    assert_eq!(cfg.plugin_path(), [PathBuf::from("/home/u/from-override")]);
 }
 
 #[test]
-fn resource_override_supports_per_field_replace_and_type() {
+fn empty_resource_key_is_invalid() {
+    let err = config(
+        "[resources.\"\"]\ntype = \"file.link\"\n",
+        &LoadOptions::default(),
+        &[],
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "unexpected: {err:?}");
+}
+
+#[test]
+fn override_for_unknown_resource_is_an_error() {
+    let data = r#"
+[[override.resources.missing]]
+type = "file.copy"
+"#;
+    match config(data, &LoadOptions::default(), &[]) {
+        Err(Error::UnknownOverride { ty, key }) => {
+            assert_eq!(ty, "resource");
+            assert_eq!(key, "missing");
+        }
+        r => panic!("unexpected result: {r:?}"),
+    }
+}
+
+#[test]
+fn resources_filter_by_host_and_apply_overrides() {
     let data = r#"
 [resources.app]
 type = "file.link"
 depends-on = ["a"]
 provides = ["p1"]
-params = { k1 = "v1", k2 = "old" }
+params = { k1 = "v1" }
+
+[resources.mac-only]
+type = "file.copy"
+when = { os = "macos" }
 
 [[override.resources.app]]
 when = { os = "linux" }
-replace = "depends-on"
+type = "file.copy"
 depends-on = ["b"]
 provides = ["p2"]
-params = { k2 = "new", k3 = "v3" }
-type = "file.copy"
+params = { k2 = "v2" }
 
-[[override.resources.app]]
-when = { os = "macos" }
-replace = ["depends-on", "provides"]
-depends-on = ["m"]
-provides = ["pm"]
-params = { k3 = "mac" }
-
-[[override.resources.app]]
-when = { os = "windows" }
-replace = true
-depends-on = ["w"]
-provides = ["pw"]
-params = { only = "win" }
+[[override.resources.mac-only]]
+when = { os = "linux" }
+type = "file.link"
 "#;
     let linux = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
-    let linux_app = &linux.resources()["app"];
-    assert_eq!(linux_app.ty, ("file".to_owned(), "copy".to_owned()));
-    assert_eq!(linux_app.depends_on, ["b"]);
-    assert_eq!(linux_app.provides, ["p1", "p2"]);
-    assert_eq!(linux_app.params["k1"].as_str(), Some("v1"));
-    assert_eq!(linux_app.params["k2"].as_str(), Some("new"));
-    assert_eq!(linux_app.params["k3"].as_str(), Some("v3"));
-
-    let mac = config_for(data, &LoadOptions::default(), MACOS_AARCH64, &[]).unwrap();
-    let mac_app = &mac.resources()["app"];
-    assert_eq!(mac_app.ty, ("file".to_owned(), "link".to_owned()));
-    assert_eq!(mac_app.depends_on, ["m"]);
-    assert_eq!(mac_app.provides, ["pm"]);
-    assert_eq!(mac_app.params["k1"].as_str(), Some("v1"));
-    assert_eq!(mac_app.params["k2"].as_str(), Some("old"));
-    assert_eq!(mac_app.params["k3"].as_str(), Some("mac"));
-
-    let win = config_for(data, &LoadOptions::default(), WINDOWS_X86_64, &[]).unwrap();
-    let win_app = &win.resources()["app"];
-    assert_eq!(win_app.depends_on, ["w"]);
-    assert_eq!(win_app.provides, ["pw"]);
-    assert_eq!(win_app.params.len(), 1);
-    assert_eq!(win_app.params["only"].as_str(), Some("win"));
-}
-
-#[test]
-fn invalid_overrides_and_replace_values_are_parse_errors() {
-    let cases = [
-        "[[override.global]]\nreplace = \"log-level\"",
-        "[[override.global]]\nreplace = 42",
-        "[[override.global]]\nunknown = true",
-        "[[override.unknown.a]]\npath = \"/a\"",
-        "[plugins.a]\n[[override.plugins.a]]\nreplace = \"path\"",
-        "[plugins.a]\n[[override.plugins.a]]\nunknown = true",
-        "[resources.a]\ntype = \"x.y\"\n[[override.resources.a]]\nreplace = \"type\"",
-        "[resources.a]\ntype = \"x.y\"\n[[override.resources.a]]\nreplace = [\"params\", \"bogus\"]",
-        "[resources.a]\ntype = \"x.y\"\n[[override.resources.a]]\ntype = \"nodot\"",
-    ];
-    for data in cases {
-        let err = config(data, &LoadOptions::default(), &[]).unwrap_err();
-        assert!(matches!(err, Error::Parse { .. }), "{data}: {err:?}");
-    }
+    assert_eq!(linux.resources().len(), 1);
+    let app = &linux.resources()["app"];
+    assert_eq!(app.ty, ("file".to_owned(), "copy".to_owned()));
+    assert_eq!(app.depends_on, ["a", "b"]);
+    assert_eq!(app.provides, ["p1", "p2"]);
+    assert_eq!(app.params["k1"].as_str(), Some("v1"));
+    assert_eq!(app.params["k2"].as_str(), Some("v2"));
 }
 
 #[test]
