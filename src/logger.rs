@@ -450,4 +450,41 @@ mod tests {
             ["[info] plugin{name=file}:resource{id=nvim changed=true}: applied target=/tmp/a\n"]
         );
     }
+
+    #[test]
+    fn set_level_has_no_effect_after_finish_buffering() {
+        let mut state = State::new();
+        state.set_level(LevelFilter::WARN);
+        state.finish_buffering();
+        state.set_level(LevelFilter::TRACE);
+        assert_eq!(state.record(Level::INFO, "i".into()), None);
+        assert_eq!(state.record(Level::WARN, "w".into()), Some("w".into()));
+    }
+
+    #[test]
+    fn off_level_suppresses_all_records() {
+        let mut state = State::new();
+        state.record(Level::ERROR, "e".into());
+        state.set_level(LevelFilter::OFF);
+        assert_eq!(lines(&mut state), Vec::<String>::new());
+        assert_eq!(state.record(Level::ERROR, "e2".into()), None);
+    }
+
+    #[test]
+    fn formats_special_string_values_and_span_updates() {
+        let (subscriber, _, writer) = test_subscriber(LevelFilter::TRACE);
+        tracing::subscriber::with_default(subscriber, || {
+            let outer = info_span!("work").entered();
+            let inner = info_span!("item", state = "init");
+            let guard = inner.enter();
+            inner.record("state", "done");
+            info!(target: "reginald::config", empty = "", eq = "a=b", quote = "a\"b");
+            drop(guard);
+            drop(outer);
+        });
+        assert_eq!(
+            writer.take(),
+            ["[info] work:item{state=done}: empty=\"\" eq=\"a=b\" quote=\"a\\\"b\"\n"]
+        );
+    }
 }

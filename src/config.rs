@@ -157,6 +157,11 @@ pub struct Plugin {
 }
 
 impl Plugin {
+    #[cfg(test)]
+    pub(crate) fn new(path: Option<PathBuf>, runtimes: BTreeMap<String, Binding>) -> Self {
+        Self { path, runtimes }
+    }
+
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
@@ -168,7 +173,7 @@ impl Plugin {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Binding {
     Path(PathBuf),
@@ -350,7 +355,7 @@ struct When {
 impl When {
     /// Returns whether the given [`Host`] satisfies the [`When`] condition.
     fn matches(&self, h: Host) -> bool {
-        axis_has(self.arch.as_ref(), h.arch) && axis_has(self.os.as_ref(), h.os)
+        axis_has(self.arch.as_ref(), &h.arch) && axis_has(self.os.as_ref(), &h.os)
     }
 
     fn size(&self) -> usize {
@@ -382,8 +387,8 @@ pub fn load(
     )
 }
 
-fn axis_has<T: Ord>(set: Option<&BTreeSet<T>>, v: T) -> bool {
-    set.is_none_or(|s| s.contains(&v))
+fn axis_has<T: Ord>(set: Option<&BTreeSet<T>>, v: &T) -> bool {
+    set.is_none_or(|s| s.contains(v))
 }
 
 fn axis_size<T: Axis>(set: Option<&BTreeSet<T>>) -> usize {

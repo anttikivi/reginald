@@ -346,4 +346,40 @@ mod tests {
             Some(vec![PathBuf::from("a"), PathBuf::from("b")])
         );
     }
+
+    #[test]
+    fn subcommands_and_aliases_are_parsed() {
+        assert!(
+            matches!(cli(&["list"]).command, Some(Command::List)),
+            "`list` should parse to Command::List"
+        );
+        assert!(
+            matches!(cli(&["ls"]).command, Some(Command::List)),
+            "`ls` alias should parse to Command::List"
+        );
+        assert!(
+            matches!(
+                cli(&["apply", "-n", "4"]).command,
+                Some(Command::Apply {
+                    dry_run: true,
+                    jobs: 4
+                })
+            ),
+            "`apply -n 4` should parse dry_run and jobs"
+        );
+    }
+
+    #[test]
+    fn conflicting_verbosity_flags_are_rejected() {
+        for args in [
+            &["reginald", "-q", "-v"][..],
+            &["reginald", "--log-level", "info", "-v"],
+            &["reginald", "--log-level", "info", "-q"],
+        ] {
+            assert!(
+                Cli::try_parse_from(args).is_err(),
+                "conflicting flags {args:?} should be rejected"
+            );
+        }
+    }
 }

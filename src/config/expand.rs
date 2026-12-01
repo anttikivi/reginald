@@ -300,14 +300,14 @@ mod tests {
     #[test]
     fn expand_path_expands_tilde_and_variables() {
         assert_eq!(
-            expand_path(Path::new("~/$A"), fake_env(VARS), Some(Path::new(HOME))).unwrap(),
+            expand_path(Path::new("~/$A"), fake_env(VARS), Path::new(HOME)).unwrap(),
             PathBuf::from("/home/u/a")
         );
     }
 
     #[test]
     fn expand_path_uses_percent_only_on_windows() {
-        let p = expand_path(Path::new("%A%"), fake_env(VARS), None).unwrap();
+        let p = expand_path(Path::new("%A%"), fake_env(VARS), Path::new(HOME)).unwrap();
         if cfg!(windows) {
             assert_eq!(p, PathBuf::from("a"));
         } else {
@@ -323,7 +323,7 @@ mod tests {
         let raw = Path::new(OsStr::from_bytes(b"a\xffb"));
         assert!(
             matches!(
-                expand_path(raw, fake_env(VARS), None),
+                expand_path(raw, fake_env(VARS), Path::new(HOME)),
                 Err(Error::VariableExpansion { .. })
             ),
             "non-Unicode path should be rejected"
