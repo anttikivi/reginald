@@ -86,7 +86,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Error> {
     let cli = Cli::parse();
 
-    debug!("parsed arguments: {cli:#?}");
+    debug!("parsed arguments: {cli:?}");
 
     let load_options = cli.load_options(|name| env::var_os(name))?;
 
@@ -139,10 +139,10 @@ fn run() -> Result<(), Error> {
 
     debug!("loaded config: {config:?}");
 
-    logger::set_level(config.log_level);
+    logger::set_level(config.log_level());
     logger::finish_buffering();
 
-    let plugins = plugin::collect(&config.plugins, config.plugin_path())?;
+    let plugins = plugin::collect(config.plugins(), config.plugin_path())?;
 
     debug!("collected plugins: {plugins:?}");
 

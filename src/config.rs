@@ -17,7 +17,7 @@ use std::{
     result,
 };
 
-use log::{LevelFilter, debug, trace};
+use log::{LevelFilter, debug, info, trace};
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeOwned, IntoDeserializer, SeqAccess, Visitor},
@@ -30,9 +30,9 @@ use error::Result;
 
 #[derive(Debug)]
 pub struct Config {
-    pub log_level: LevelFilter,
-    pub plugins: BTreeMap<String, Plugin>,
+    log_level: LevelFilter,
     plugin_path: Vec<PathBuf>,
+    plugins: BTreeMap<String, Plugin>,
 }
 
 impl Config {
@@ -46,6 +46,21 @@ impl Config {
     ) -> Result<Self> {
         let log_level = opts.log_level.unwrap_or(raw.log_level);
 
+        let plugin_path = if let Some(paths) = &opts.plugin_path {
+            paths.clone()
+        } else if let Some(mut paths) = raw.plugin_path {
+            for p in &mut paths {
+                *p = expand::expand_path(p, &var, home)?;
+            }
+            paths
+        } else {
+            #[cfg(windows)]
+            let paths = paths::default_plugin_path(known_folder::path);
+            #[cfg(not(windows))]
+            let paths = paths::default_plugin_path(&var, env::home_dir());
+            paths
+        };
+
         if raw.plugins.contains_key("") {
             return Err(Error::Invalid("empty plugin key".into()));
         }
@@ -55,7 +70,7 @@ impl Config {
                 .plugins
                 .get_mut(&key)
                 .ok_or_else(|| Error::UnknownOverride {
-                    ty: "plugin".to_string(),
+                    ty: "plugin".to_owned(),
                     key,
                 })?;
 
@@ -110,44 +125,45 @@ impl Config {
             })
             .collect::<Result<_>>()?;
 
-        let plugin_path = if let Some(paths) = &opts.plugin_path {
-            paths.clone()
-        } else if let Some(mut paths) = raw.plugin_path {
-            for p in &mut paths {
-                *p = expand::expand_path(p, &var, home)?;
-            }
-            paths
-        } else {
-            #[cfg(windows)]
-            let paths = paths::default_plugin_path(known_folder::path);
-            #[cfg(not(windows))]
-            let paths = paths::default_plugin_path(var, env::home_dir());
-            paths
-        };
-
         Ok(Config {
             log_level,
-            plugins,
             plugin_path,
+            plugins,
         })
+    }
+
+    #[must_use]
+    pub fn log_level(&self) -> LevelFilter {
+        self.log_level
     }
 
     /// The directories searched for plugins, in order of precedence.
     #[must_use]
-    #[expect(
-        clippy::missing_panics_doc,
-        reason = "plugin_path is always set by Config::new"
-    )]
     pub fn plugin_path(&self) -> &[PathBuf] {
         &self.plugin_path
+    }
+
+    #[must_use]
+    pub fn plugins(&self) -> &BTreeMap<String, Plugin> {
+        &self.plugins
     }
 }
 
 /// Resolved configuration for a plugin.
 #[derive(Debug)]
 pub struct Plugin {
-    pub path: Option<PathBuf>,
+    path: Option<PathBuf>,
     runtimes: BTreeMap<String, Binding>,
+}
+
+impl Plugin {
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn runtimes(&self) -> &BTreeMap<String, Binding> {
+        &self.runtimes
+    }
 }
 
 #[derive(Debug, Default)]
@@ -164,6 +180,7 @@ pub struct Host {
 }
 
 impl Host {
+    #[must_use]
     pub const fn new() -> Self {
         let arch = cfg_select! {
             target_arch = "aarch64" => Arch::Aarch64,
@@ -191,6 +208,12 @@ impl Host {
     }
 }
 
+impl Default for Host {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Represents the parsed config file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -199,10 +222,10 @@ struct RawConfig {
         default = "log_level::default",
         deserialize_with = "log_level::deserialize"
     )]
-    pub log_level: LevelFilter,
-    #[serde(default)]
-    pub plugins: BTreeMap<String, RawPlugin>,
+    log_level: LevelFilter,
     plugin_path: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    plugins: BTreeMap<String, RawPlugin>,
     #[serde(default, rename = "override")]
     overrides: Overrides,
 }
@@ -227,7 +250,7 @@ impl RawConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct RawPlugin {
-    pub path: Option<PathBuf>,
+    path: Option<PathBuf>,
     #[serde(default)]
     runtimes: BTreeMap<String, Binding>,
     #[serde(default)]
@@ -346,10 +369,7 @@ pub fn load(
     home: &Path,
 ) -> Result<Config> {
     let (config_data, config_path) = paths::read_file(opts.config_file.clone())?;
-    trace!(
-        "read the raw config data from \"{}\": {config_data}",
-        config_path.display()
-    );
+    info!("read config file at \"{}\"", config_path.display());
     Config::new(
         RawConfig::parse(&config_data, &config_path)?,
         opts,

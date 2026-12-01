@@ -220,15 +220,15 @@ fn search_plugin(
     let mut manifest = None;
     let mut searched = Vec::with_capacity(search_paths.len());
 
-    if let Some(path) = &plugin_config.path {
+    if let Some(path) = plugin_config.path() {
         trace!("looking for plugin \"{name}\" at {}", path.display());
 
         let manifest_candidate = path.join(MANIFEST_FILE_NAME);
         if manifest_candidate.is_file() {
-            manifest = Some((path.clone(), Manifest::new(&manifest_candidate)?));
+            manifest = Some((path.to_path_buf(), Manifest::new(&manifest_candidate)?));
         }
 
-        searched.push(path.clone());
+        searched.push(path.to_path_buf());
     } else {
         for path in search_paths {
             let candidate = path.join(name);

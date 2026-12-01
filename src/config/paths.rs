@@ -124,10 +124,7 @@ pub(super) fn read_file(path: Option<PathBuf>) -> Result<(String, PathBuf)> {
     if let Some(p) = path {
         trace!("trying user-supplied config file {}", p.display());
         return match fs::read_to_string(&p) {
-            Ok(s) => {
-                info!("read config file from {}", p.display());
-                Ok((s, p))
-            }
+            Ok(s) => Ok((s, p)),
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 Err(Error::FileNotFound { path: p, source: e })
             }
@@ -152,10 +149,7 @@ fn read_first(paths: Vec<PathBuf>) -> Result<(String, PathBuf)> {
         trace!("trying config file {}", path.display());
         if chosen.is_none() {
             match fs::read_to_string(path) {
-                Ok(s) => {
-                    info!("read config file from {}", path.display());
-                    chosen = Some((s, path));
-                }
+                Ok(s) => chosen = Some((s, path)),
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 Err(e) if e.kind() == ErrorKind::PermissionDenied => {
                     warn!("failed to open config file at {}: {e}", path.display());
