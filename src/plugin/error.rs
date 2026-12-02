@@ -1,0 +1,20 @@
+use std::{path::PathBuf, result};
+
+use thiserror::Error;
+
+use crate::error;
+
+pub(super) type Result<T> = result::Result<T, Error>;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("invalid plugin name: {0}")]
+    Name(String),
+    #[error("invalid manifest at {}: {reason}", .path.display())]
+    Manifest { path: PathBuf, reason: String },
+    #[error("plugin \"{name}\" not found, searched:{}", error::path_list(.searched))]
+    PluginNotFound {
+        name: String,
+        searched: Vec<PathBuf>,
+    },
+}

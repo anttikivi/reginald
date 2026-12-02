@@ -4,7 +4,7 @@ mod logger;
 use std::{
     env,
     fmt::{Display, Write as _},
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind, Write as _},
     path::PathBuf,
     process::ExitCode,
 };
@@ -158,8 +158,8 @@ fn run() -> Result<(), Error> {
         }
         let mut s = String::new();
         for plugin in plugins {
-            s.push_str(format!("{}\t{}", plugin.manifest.name(), plugin.path.display()).as_str());
-            if let Some(d) = plugin.manifest.description() {
+            s.push_str(format!("{}\t{}", plugin.name(), plugin.path().display()).as_str());
+            if let Some(d) = plugin.description() {
                 s.push_str(format!("\t{d}").as_str());
             }
             s.push('\n');
