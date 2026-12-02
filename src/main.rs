@@ -35,6 +35,8 @@ enum Error {
     Core(#[from] reginald::Error),
     #[error("could not determine the home directory")]
     Home,
+    #[error("subcommand \"{0}\" is not yet implemented")]
+    Unimplemented(String),
     #[error("failed to write")]
     Write(#[source] io::Error),
 }
@@ -54,6 +56,7 @@ impl Error {
             Self::Core(reginald::Error::Config(_)) => ExitCode::from(2),
             Self::Core(reginald::Error::Plugin(_)) => ExitCode::FAILURE,
             Self::Home => ExitCode::FAILURE,
+            Self::Unimplemented(_) => ExitCode::FAILURE,
             Self::Write(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
             Self::Write(_) => ExitCode::FAILURE,
         }
@@ -167,6 +170,7 @@ fn run() -> Result<(), Error> {
         print(s)?;
     } else {
         error!("this subcommand is not implemented");
+        return Err(Error::Unimplemented("apply".to_owned()));
     }
 
     Ok(())
