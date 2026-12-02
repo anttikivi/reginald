@@ -1,0 +1,7 @@
+manifest = 0
+name = "echo"
+version = "0.1.0-dev"
+description = "print messages"
+protocols = [0]
+command = ["./echo"]
+resources = []

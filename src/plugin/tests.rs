@@ -31,7 +31,7 @@ resources = ["{name}.item"]
 }
 
 fn plugin_cfg(path: Option<PathBuf>) -> config::Plugin {
-    config::Plugin::new(path, BTreeMap::new())
+    config::Plugin::new(true, path, BTreeMap::new())
 }
 
 #[test]
@@ -79,6 +79,31 @@ fn collect_rejects_invalid_plugin_names() {
             r => panic!("unexpected result for {bad:?}: {r:?}"),
         }
     }
+}
+
+#[test]
+fn collect_skips_disabled_plugins() {
+    let dir = TempDir::new().unwrap();
+    write_manifest(
+        &dir.path().join("file"),
+        &valid_manifest("file", "./file", None),
+    );
+
+    let disabled = || config::Plugin::new(false, None, BTreeMap::new());
+    let plugins = BTreeMap::from([
+        ("file".to_owned(), plugin_cfg(None)),
+        ("missing".to_owned(), disabled()),
+    ]);
+    let found = collect(&plugins, &[dir.path().to_path_buf()]).unwrap();
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "file");
+
+    let invalid = BTreeMap::from([("a/b".to_owned(), disabled())]);
+    assert!(
+        matches!(collect(&invalid, &[]), Err(Error::Name(_))),
+        "disabled plugins should still need a valid name"
+    );
 }
 
 #[test]

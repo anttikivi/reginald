@@ -73,6 +73,8 @@ impl RawConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) struct RawPlugin {
+    #[serde(default = "default_enable")]
+    pub(super) enable: bool,
     pub(super) path: Option<PathBuf>,
     #[serde(default)]
     pub(super) runtimes: BTreeMap<String, Binding>,
@@ -82,6 +84,9 @@ pub(super) struct RawPlugin {
 
 impl RawPlugin {
     pub(super) fn apply(&mut self, o: PluginOverride) {
+        if let Some(e) = o.enable {
+            self.enable = e;
+        }
         if let Some(p) = o.path {
             self.path = Some(p);
         }
@@ -100,6 +105,8 @@ impl RawPlugin {
 pub(super) struct RawResource {
     #[serde(default)]
     pub(super) depends_on: Vec<String>,
+    #[serde(default = "default_enable")]
+    pub(super) enable: bool,
     #[serde(default)]
     pub(super) params: Table,
     #[serde(default)]
@@ -118,6 +125,9 @@ impl RawResource {
             } else {
                 self.depends_on.extend(d);
             }
+        }
+        if let Some(e) = o.enable {
+            self.enable = e;
         }
         if let Some(p) = o.params {
             if o.replace.contains(&ResourceField::Params) {
@@ -166,6 +176,7 @@ pub(super) struct GlobalOverride {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) struct PluginOverride {
+    enable: Option<bool>,
     #[serde(default)]
     path: Option<PathBuf>,
     #[serde(default)]
@@ -181,6 +192,7 @@ pub(super) struct PluginOverride {
 pub(super) struct ResourceOverride {
     #[serde(default)]
     depends_on: Option<Vec<String>>,
+    enable: Option<bool>,
     #[serde(default)]
     params: Option<Table>,
     #[serde(default)]
@@ -275,6 +287,10 @@ enum ResourceField {
     DependsOn,
     Params,
     Provides,
+}
+
+const fn default_enable() -> bool {
+    true
 }
 
 /// Accepts `"path"` or `["path1", "path2"]`.

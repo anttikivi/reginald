@@ -393,6 +393,80 @@ type = "file.link"
 }
 
 #[test]
+fn enable_defaults_to_true_and_is_overridable() {
+    let data = r#"
+[plugins.default]
+
+[plugins.off]
+enable = false
+
+[plugins.off-unchanged]
+enable = false
+
+[plugins.turned-off]
+
+[plugins.turned-on]
+enable = false
+
+[[override.plugins.off-unchanged]]
+path = "/p"
+
+[[override.plugins.turned-off]]
+enable = false
+
+[[override.plugins.turned-on]]
+enable = true
+
+[resources.default]
+type = "a.b"
+
+[resources.off]
+type = "a.b"
+enable = false
+
+[resources.off-unchanged]
+type = "a.b"
+enable = false
+
+[resources.turned-off]
+type = "a.b"
+
+[resources.turned-on]
+type = "a.b"
+enable = false
+
+[[override.resources.off-unchanged]]
+provides = ["p"]
+
+[[override.resources.turned-off]]
+enable = false
+
+[[override.resources.turned-on]]
+enable = true
+"#;
+    let cfg = config(data, &LoadOptions::default(), &[]).unwrap();
+    let expected = [
+        ("default", true),
+        ("off", false),
+        ("off-unchanged", false),
+        ("turned-off", false),
+        ("turned-on", true),
+    ];
+    let plugins: Vec<_> = cfg
+        .plugins()
+        .iter()
+        .map(|(k, p)| (k.as_str(), p.enable()))
+        .collect();
+    let resources: Vec<_> = cfg
+        .resources()
+        .iter()
+        .map(|(k, r)| (k.as_str(), r.enable))
+        .collect();
+    assert_eq!(plugins, expected);
+    assert_eq!(resources, expected);
+}
+
+#[test]
 fn load_reads_and_resolves_config_file() {
     let dir = tempfile::TempDir::new().unwrap();
     let file = dir.path().join("reginald.toml");

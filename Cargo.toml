@@ -46,7 +46,7 @@ windows-sys = { version = "0.61.2", features = [
 workspace = true
 
 [workspace]
-members = [".", "plugins/file", "xtask"]
+members = [".", "plugins/echo", "plugins/file", "xtask"]
 default-members = ["."]
 
 [workspace.lints.rust]

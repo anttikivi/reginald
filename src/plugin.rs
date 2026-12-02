@@ -101,7 +101,7 @@ impl Program {
 
 // TODO: Do more actual plugin work here after the base collection of plugins
 // work.
-/// Finds the configured plugins and resolves their executables.
+/// Finds the enabled plugins and resolves their executables.
 ///
 /// # Errors
 ///

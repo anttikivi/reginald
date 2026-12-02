@@ -88,14 +88,28 @@ impl Config {
 /// Resolved configuration for a plugin.
 #[derive(Debug)]
 pub struct Plugin {
+    enable: bool,
     path: Option<PathBuf>,
     runtimes: BTreeMap<String, Binding>,
 }
 
 impl Plugin {
     #[cfg(test)]
-    pub(crate) fn new(path: Option<PathBuf>, runtimes: BTreeMap<String, Binding>) -> Self {
-        Self { path, runtimes }
+    pub(crate) fn new(
+        enable: bool,
+        path: Option<PathBuf>,
+        runtimes: BTreeMap<String, Binding>,
+    ) -> Self {
+        Self {
+            enable,
+            path,
+            runtimes,
+        }
+    }
+
+    #[must_use]
+    pub fn enable(&self) -> bool {
+        self.enable
     }
 
     #[must_use]
@@ -118,6 +132,8 @@ pub enum Binding {
 
 #[derive(Debug)]
 pub struct Resource {
+    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
+    enable: bool,
     #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     depends_on: Vec<String>,
     #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
@@ -220,6 +236,7 @@ fn resolve_plugins(
             Ok((
                 k,
                 Plugin {
+                    enable: p.enable,
                     path,
                     runtimes: p.runtimes,
                 },
@@ -262,6 +279,7 @@ fn resolve_resources(
                 k,
                 Resource {
                     depends_on: r.depends_on,
+                    enable: r.enable,
                     params: r.params,
                     provides: r.provides,
                     ty: r.ty,

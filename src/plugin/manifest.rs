@@ -5,7 +5,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use tracing::{info, info_span, trace};
+use tracing::{debug, info, info_span, trace};
 
 use crate::{config, version};
 
@@ -131,7 +131,7 @@ struct ManifestHeader {
     manifest: ManifestVersion,
 }
 
-/// Finds and loads the manifests for all configured plugins.
+/// Finds and loads the manifests for all enabled plugins.
 ///
 /// # Errors
 ///
@@ -153,6 +153,12 @@ pub(super) fn collect(
         }
 
         let _span = info_span!("plugin", name = key).entered();
+
+        if !value.enable() {
+            debug!("plugin is disabled, skipping");
+            continue;
+        }
+
         trace!("looking for manifest");
         let manifest = search(key, value, search_path)?;
         info!(path = %manifest.0.display(), "found manifest");
