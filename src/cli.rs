@@ -108,8 +108,9 @@ pub enum Command {
         /// Only print the actions that would have run.
         #[arg(short = 'n', long)]
         dry_run: bool,
-        /// Maximum of threads to use. 0 means unlimited.
-        jobs: u8,
+        /// Maximum number of threads to use. 0 means unlimited.
+        #[arg(short, long, value_name = "N")]
+        jobs: Option<u8>,
     },
     #[command(aliases = ["ls"])]
     List,
@@ -359,13 +360,13 @@ mod tests {
         );
         assert!(
             matches!(
-                cli(&["apply", "-n", "4"]).command,
+                cli(&["apply", "-n", "-j", "4"]).command,
                 Some(Command::Apply {
                     dry_run: true,
-                    jobs: 4
+                    jobs: Some(4)
                 })
             ),
-            "`apply -n 4` should parse dry_run and jobs"
+            "`apply -n -j 4` should parse dry_run and jobs"
         );
     }
 
