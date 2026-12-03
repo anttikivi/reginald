@@ -250,7 +250,7 @@ os = "linux"
 protocols = [99, {}]
 requires = ["python"]
 command = ["./file"]
-resources = ["file.link"]
+resources = ["link"]
 "#,
                 version::PLUGIN_PROTOCOL
             ),
@@ -291,7 +291,7 @@ name = "file"
 version = "0.1.0"
 protocols = [{incompatible}]
 command = ["./file"]
-resources = ["file.link"]
+resources = ["link"]
 "#
             ),
         );

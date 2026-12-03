@@ -20,7 +20,7 @@ name = "{name}"
 version = "0.1.0"
 protocols = [{proto}]
 command = ["{command}"]
-resources = ["{name}.item"]
+resources = ["item"]
 "#,
         proto = version::PLUGIN_PROTOCOL
     );
