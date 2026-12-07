@@ -15,13 +15,13 @@ use super::Result;
 pub(super) const MANIFEST_FILE_NAME: &str = "plugin.toml";
 
 pub type ProtocolVersion = u32;
-type ManifestVersion = u32;
+type Version = u32;
 
 /// A parsed plugin manifest. Each of the variants represents a manifest version
 /// as they require their own handling.
 #[derive(Clone, Debug)]
 pub(super) enum Manifest {
-    V0(ManifestFile),
+    V0(File),
 }
 
 impl Manifest {
@@ -30,12 +30,12 @@ impl Manifest {
             path: manifest_path.to_path_buf(),
             reason: e.to_string(),
         })?;
-        let header: ManifestHeader = toml::from_str(&data).map_err(|e| Error::Manifest {
+        let header: Header = toml::from_str(&data).map_err(|e| Error::Manifest {
             path: manifest_path.to_path_buf(),
             reason: e.to_string(),
         })?;
 
-        let manifest = match header.manifest {
+        let manifest = match header.manifest_version {
             0 => Self::V0(toml::from_str(&data).map_err(|e| Error::Manifest {
                 path: manifest_path.to_path_buf(),
                 reason: e.to_string(),
@@ -95,7 +95,7 @@ impl Manifest {
         }
     }
 
-    pub(super) fn resources(&self) -> &[String] {
+    pub(super) fn resources(&self) -> &BTreeMap<String, Resource> {
         match self {
             Self::V0(f) => &f.resources,
         }
@@ -110,7 +110,7 @@ impl Manifest {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct ManifestFile {
+pub struct File {
     command: Vec<String>,
     description: Option<String>,
     name: String,
@@ -119,16 +119,25 @@ pub struct ManifestFile {
     protocols: Vec<ProtocolVersion>,
     #[serde(default)]
     requires: Vec<String>,
-    resources: Vec<String>,
+    resources: BTreeMap<String, Resource>,
     version: String,
     #[serde(rename = "manifest")]
-    _manifest_version: ManifestVersion,
+    _manifest_version: Version,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Resource {
+    description: Option<String>,
+    #[serde(default)]
+    provides: Vec<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
-struct ManifestHeader {
-    manifest: ManifestVersion,
+struct Header {
+    #[serde(rename = "manifest")]
+    manifest_version: Version,
 }
 
 /// Finds and loads the manifests for all enabled plugins.
