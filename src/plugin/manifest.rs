@@ -7,7 +7,11 @@ use std::{
 use serde::Deserialize;
 use tracing::{debug, info, info_span, trace};
 
-use crate::{config, version};
+use crate::{
+    config,
+    host::{Os, Set},
+    version,
+};
 
 use super::Error;
 use super::Result;
@@ -83,6 +87,12 @@ impl Manifest {
         }
     }
 
+    pub(super) fn os(&self) -> &Set<Os> {
+        match self {
+            Self::V0(f) => &f.os,
+        }
+    }
+
     pub(super) fn protocols(&self) -> &[ProtocolVersion] {
         match self {
             Self::V0(f) => &f.protocols,
@@ -114,11 +124,12 @@ pub struct File {
     command: Vec<String>,
     description: Option<String>,
     name: String,
-    #[expect(dead_code, reason = "will be used")]
-    os: Option<String>,
+    #[serde(default)]
+    os: Set<Os>,
     protocols: Vec<ProtocolVersion>,
     #[serde(default)]
     requires: Vec<String>,
+    #[serde(default)]
     resources: BTreeMap<String, Resource>,
     version: String,
     #[serde(rename = "manifest")]
@@ -127,8 +138,10 @@ pub struct File {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct Resource {
+pub(super) struct Resource {
+    #[expect(dead_code, reason = "will be used")]
     description: Option<String>,
+    #[expect(dead_code, reason = "will be used")]
     #[serde(default)]
     provides: Vec<String>,
 }
@@ -259,7 +272,8 @@ os = "linux"
 protocols = [99, {}]
 requires = ["python"]
 command = ["./file"]
-resources = ["link"]
+
+[resources.link]
 "#,
                 version::PLUGIN_PROTOCOL
             ),
@@ -269,6 +283,63 @@ resources = ["link"]
         assert_eq!(manifest.name(), "file");
         assert_eq!(manifest.description(), Some("Manage files"));
         assert_eq!(manifest.command(), ["./file"]);
+        assert!(manifest.os().contains(Os::Linux), "os should contain linux");
+        assert!(
+            !manifest.os().contains(Os::Macos),
+            "os should not contain macos"
+        );
+        assert!(
+            manifest.resources().contains_key("link"),
+            "resources should contain link"
+        );
+    }
+
+    #[test]
+    fn os_and_resources_are_optional() {
+        let dir = TempDir::new().unwrap();
+        let path = write_manifest(
+            dir.path(),
+            &format!(
+                r#"
+manifest = 0
+name = "file"
+version = "0.1.0"
+protocols = [{}]
+command = ["./file"]
+"#,
+                version::PLUGIN_PROTOCOL
+            ),
+        );
+
+        let manifest = Manifest::new(&path).unwrap();
+        assert_eq!(manifest.os(), &Set::default());
+        assert!(
+            manifest.resources().is_empty(),
+            "resources should default to empty"
+        );
+    }
+
+    #[test]
+    fn parses_os_list_and_rejects_unknown_os() {
+        let dir = TempDir::new().unwrap();
+        let base = valid_manifest("file", "./file", None);
+
+        let path = write_manifest(dir.path(), &format!("{base}os = [\"linux\", \"macos\"]\n"));
+        let manifest = Manifest::new(&path).unwrap();
+        assert!(manifest.os().contains(Os::Linux), "os should contain linux");
+        assert!(manifest.os().contains(Os::Macos), "os should contain macos");
+        assert!(
+            !manifest.os().contains(Os::Windows),
+            "os should not contain windows"
+        );
+
+        for bad in ["os = \"bsd\"\n", "os = []\n"] {
+            let bad_path = write_manifest(dir.path(), &format!("{base}{bad}"));
+            assert!(
+                matches!(Manifest::new(&bad_path), Err(Error::Manifest { .. })),
+                "{bad:?} should be rejected"
+            );
+        }
     }
 
     #[test]
@@ -300,7 +371,8 @@ name = "file"
 version = "0.1.0"
 protocols = [{incompatible}]
 command = ["./file"]
-resources = ["link"]
+
+[resources.link]
 "#
             ),
         );

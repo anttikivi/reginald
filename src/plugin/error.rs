@@ -2,7 +2,7 @@ use std::{path::PathBuf, result};
 
 use thiserror::Error;
 
-use crate::error;
+use crate::{error, host::Os};
 
 pub(super) type Result<T> = result::Result<T, Error>;
 
@@ -17,4 +17,6 @@ pub enum Error {
         name: String,
         searched: Vec<PathBuf>,
     },
+    #[error("plugin \"{name}\" does not support {os}")]
+    UnsupportedOs { name: String, os: Os },
 }

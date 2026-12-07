@@ -10,10 +10,7 @@ use std::{
 };
 
 use clap::{CommandFactory, Parser};
-use reginald::{
-    config::{self, Host},
-    plugin, version,
-};
+use reginald::{config, host::Host, plugin, version};
 use thiserror::Error;
 use tracing::{debug, error, info, warn};
 
@@ -148,7 +145,7 @@ fn run() -> Result<(), Error> {
     logger::set_level(config.log_level());
     logger::finish_buffering();
 
-    let plugins = plugin::collect(config.plugins(), config.plugin_path())?;
+    let plugins = plugin::collect(config.plugins(), config.plugin_path(), HOST)?;
 
     debug!(?plugins, "collected plugins");
 

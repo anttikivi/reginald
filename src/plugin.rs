@@ -17,8 +17,9 @@ use thiserror::Error;
 
 use error::Result;
 use manifest::MANIFEST_FILE_NAME;
+use manifest::Resource;
 
-use crate::config;
+use crate::{config, host::Host};
 
 #[derive(Debug)]
 pub struct Plugin {
@@ -32,13 +33,20 @@ pub struct Plugin {
     #[expect(dead_code, reason = "will be used")]
     requires: Vec<String>,
     #[expect(dead_code, reason = "will be used")]
-    resources: Vec<String>,
+    resources: BTreeMap<String, Resource>,
     #[expect(dead_code, reason = "will be used")]
     version: String,
 }
 
 impl Plugin {
-    fn new(path: &Path, manifest: &manifest::Manifest) -> Result<Self> {
+    fn new(path: &Path, manifest: &manifest::Manifest, host: Host) -> Result<Self> {
+        if !manifest.os().contains(host.os()) {
+            return Err(Error::UnsupportedOs {
+                name: manifest.name().to_owned(),
+                os: host.os(),
+            });
+        }
+
         Ok(Self {
             command: manifest.command().to_owned(),
             description: manifest.description().map(str::to_owned),
@@ -111,11 +119,12 @@ impl Program {
 pub fn collect(
     plugins: &BTreeMap<String, config::Plugin>,
     search_path: &[PathBuf],
+    host: Host,
 ) -> Result<Vec<Plugin>> {
     let mut result = Vec::new();
 
     for (path, manifest) in manifest::collect(plugins, search_path)? {
-        result.push(Plugin::new(&path, &manifest)?);
+        result.push(Plugin::new(&path, &manifest, host)?);
     }
 
     Ok(result)

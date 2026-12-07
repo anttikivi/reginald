@@ -7,7 +7,6 @@ mod tests;
 mod when;
 
 pub use error::Error;
-pub use when::Host;
 
 #[cfg(not(windows))]
 use std::env;
@@ -22,6 +21,7 @@ use serde::Deserialize;
 use toml::Table;
 use tracing::{info, level_filters::LevelFilter};
 
+use crate::host::Host;
 #[cfg(windows)]
 use crate::known_folder;
 use error::Result;

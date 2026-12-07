@@ -1,7 +1,5 @@
-use super::{
-    when::{Arch, Os},
-    *,
-};
+use super::*;
+use crate::host::{Arch, Host, Os};
 
 pub(super) fn fake_env<'a>(vars: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
     move |name| {

@@ -3,7 +3,12 @@ use std::{fmt::Write as _, fs};
 use tempfile::TempDir;
 
 use super::*;
-use crate::version;
+use crate::{
+    host::{Arch, Os},
+    version,
+};
+
+const HOST: Host = Host::new(Arch::X86_64, Os::Linux);
 
 pub(super) fn write_manifest(dir: &Path, content: &str) -> PathBuf {
     fs::create_dir_all(dir).unwrap();
@@ -20,7 +25,7 @@ name = "{name}"
 version = "0.1.0"
 protocols = [{proto}]
 command = ["{command}"]
-resources = ["item"]
+resources = {{ item = {{}} }}
 "#,
         proto = version::PLUGIN_PROTOCOL
     );
@@ -74,7 +79,7 @@ fn program_rejects_empty_and_invalid_commands() {
 fn collect_rejects_invalid_plugin_names() {
     for bad in ["", "a/b", "a.b", "a b", "café"] {
         let plugins = BTreeMap::from([(bad.to_owned(), plugin_cfg(None))]);
-        match collect(&plugins, &[]) {
+        match collect(&plugins, &[], HOST) {
             Err(Error::Name(name)) => assert_eq!(name, bad),
             r => panic!("unexpected result for {bad:?}: {r:?}"),
         }
@@ -94,14 +99,14 @@ fn collect_skips_disabled_plugins() {
         ("file".to_owned(), plugin_cfg(None)),
         ("missing".to_owned(), disabled()),
     ]);
-    let found = collect(&plugins, &[dir.path().to_path_buf()]).unwrap();
+    let found = collect(&plugins, &[dir.path().to_path_buf()], HOST).unwrap();
 
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].name, "file");
 
     let invalid = BTreeMap::from([("a/b".to_owned(), disabled())]);
     assert!(
-        matches!(collect(&invalid, &[]), Err(Error::Name(_))),
+        matches!(collect(&invalid, &[], HOST), Err(Error::Name(_))),
         "disabled plugins should still need a valid name"
     );
 }
@@ -122,7 +127,7 @@ fn collect_searches_paths_in_order_of_precedence() {
     );
 
     let plugins = BTreeMap::from([("my_plugin-1".to_owned(), plugin_cfg(None))]);
-    let found = collect(&plugins, &[first.clone(), second]).unwrap();
+    let found = collect(&plugins, &[first.clone(), second], HOST).unwrap();
 
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path, first.join("my_plugin-1"));
@@ -149,7 +154,7 @@ fn collect_uses_explicit_plugin_path_instead_of_search_paths() {
     );
 
     let plugins = BTreeMap::from([("file".to_owned(), plugin_cfg(Some(explicit_dir.clone())))]);
-    let found = collect(&plugins, &[search_dir]).unwrap();
+    let found = collect(&plugins, &[search_dir], HOST).unwrap();
 
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path, explicit_dir);
@@ -164,7 +169,7 @@ fn collect_reports_all_searched_paths_when_not_found() {
     let b = dir.path().join("b");
 
     let plugins = BTreeMap::from([("file".to_owned(), plugin_cfg(None))]);
-    match collect(&plugins, &[a.clone(), b.clone()]) {
+    match collect(&plugins, &[a.clone(), b.clone()], HOST) {
         Err(Error::PluginNotFound { name, searched }) => {
             assert_eq!(name, "file");
             assert_eq!(searched, [a.join("file"), b.join("file")]);
@@ -175,7 +180,7 @@ fn collect_reports_all_searched_paths_when_not_found() {
     let explicit = dir.path().join("explicit");
     let explicit_plugins =
         BTreeMap::from([("file".to_owned(), plugin_cfg(Some(explicit.clone())))]);
-    match collect(&explicit_plugins, &[a]) {
+    match collect(&explicit_plugins, &[a], HOST) {
         Err(Error::PluginNotFound { name, searched }) => {
             assert_eq!(name, "file");
             assert_eq!(searched, [explicit]);
@@ -193,7 +198,7 @@ fn collect_rejects_manifest_with_mismatched_name() {
     let plugins = BTreeMap::from([("file".to_owned(), plugin_cfg(None))]);
     assert!(
         matches!(
-            collect(&plugins, &[dir.path().to_path_buf()]),
+            collect(&plugins, &[dir.path().to_path_buf()], HOST),
             Err(Error::Manifest { .. })
         ),
         "mismatched manifest name should be rejected"
@@ -209,9 +214,30 @@ fn collect_rejects_manifest_with_invalid_command() {
     let plugins = BTreeMap::from([("file".to_owned(), plugin_cfg(None))]);
     assert!(
         matches!(
-            collect(&plugins, &[dir.path().to_path_buf()]),
+            collect(&plugins, &[dir.path().to_path_buf()], HOST),
             Err(Error::Manifest { .. })
         ),
         "invalid command in manifest should be rejected"
     );
+}
+
+#[test]
+fn collect_rejects_plugin_that_does_not_support_host_os() {
+    let dir = TempDir::new().unwrap();
+    write_manifest(
+        &dir.path().join("file"),
+        &format!(
+            "{}os = [\"macos\", \"windows\"]\n",
+            valid_manifest("file", "./file", None)
+        ),
+    );
+
+    let plugins = BTreeMap::from([("file".to_owned(), plugin_cfg(None))]);
+    match collect(&plugins, &[dir.path().to_path_buf()], HOST) {
+        Err(Error::UnsupportedOs { name, os }) => {
+            assert_eq!(name, "file");
+            assert_eq!(os, Os::Linux);
+        }
+        r => panic!("unexpected result: {r:?}"),
+    }
 }
