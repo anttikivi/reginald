@@ -42,6 +42,7 @@ fn plugin_cfg(path: Option<PathBuf>) -> config::Plugin {
 #[test]
 fn program_resolves_absolute_capability_and_local_commands() {
     let dir = Path::new("plugins/file");
+    let requires = ["python".to_owned()];
     let abs = if cfg!(windows) {
         r"C:\bin\tool.exe"
     } else {
@@ -49,30 +50,173 @@ fn program_resolves_absolute_capability_and_local_commands() {
     };
 
     assert_eq!(
-        Program::new(&[abs.to_owned()], dir),
+        Program::new(&[abs.to_owned()], &requires, dir, Os::Linux),
         Ok(Program::Absolute(PathBuf::from(abs)))
     );
     assert_eq!(
-        Program::new(&["{python}".to_owned(), "main.py".to_owned()], dir),
+        Program::new(
+            &["{python}".to_owned(), "main.py".to_owned()],
+            &requires,
+            dir,
+            Os::Linux
+        ),
         Ok(Program::Capability("python".to_owned()))
     );
     assert_eq!(
-        Program::new(&["./run".to_owned()], dir),
+        Program::new(&["./run".to_owned()], &requires, dir, Os::Linux),
         Ok(Program::Local(dir.join("run")))
+    );
+    assert_eq!(
+        Program::new(&["./bin/./run".to_owned()], &requires, dir, Os::Linux),
+        Ok(Program::Local(dir.join("bin").join("run")))
+    );
+    assert_eq!(
+        Program::new(&["./a/../run".to_owned()], &requires, dir, Os::Linux),
+        Ok(Program::Local(dir.join("run")))
+    );
+}
+
+#[test]
+fn program_appends_exe_extension_on_windows_for_local_commands() {
+    let dir = Path::new("plugins/file");
+
+    assert_eq!(
+        Program::new(&["./file".to_owned()], &[], dir, Os::Windows),
+        Ok(Program::Local(dir.join("file.exe")))
+    );
+    assert_eq!(
+        Program::new(&["./bin/file".to_owned()], &[], dir, Os::Windows),
+        Ok(Program::Local(dir.join("bin").join("file.exe")))
+    );
+    assert_eq!(
+        Program::new(&["./my.dir/file".to_owned()], &[], dir, Os::Windows),
+        Ok(Program::Local(dir.join("my.dir").join("file.exe")))
+    );
+    assert_eq!(
+        Program::new(&["./file.exe".to_owned()], &[], dir, Os::Windows),
+        Ok(Program::Local(dir.join("file.exe")))
+    );
+    assert_eq!(
+        Program::new(&["./file.cmd".to_owned()], &[], dir, Os::Windows),
+        Ok(Program::Local(dir.join("file.cmd")))
+    );
+    assert_eq!(
+        Program::new(&["./file.CMD".to_owned()], &[], dir, Os::Windows),
+        Ok(Program::Local(dir.join("file.CMD")))
+    );
+    assert_eq!(
+        Program::new(&["./reginald-1.2".to_owned()], &[], dir, Os::Windows),
+        Ok(Program::Local(dir.join("reginald-1.2.exe")))
+    );
+    assert_eq!(
+        Program::new(&["./file.py".to_owned()], &[], dir, Os::Windows),
+        Ok(Program::Local(dir.join("file.py.exe")))
+    );
+    assert_eq!(
+        Program::new(&["./file".to_owned()], &[], dir, Os::Macos),
+        Ok(Program::Local(dir.join("file")))
     );
 }
 
 #[test]
 fn program_rejects_empty_and_invalid_commands() {
     let dir = Path::new("plugins/file");
-    assert_eq!(Program::new(&[], dir), Err("no command".to_owned()));
+    let requires = ["ruby".to_owned()];
+    assert_eq!(
+        Program::new(&[], &requires, dir, Os::Linux),
+        Err("no command".to_owned())
+    );
 
-    for bad in ["tool", "../tool", "{unclosed", "unopened}"] {
+    for bad in [
+        "tool",
+        "../tool",
+        "{unclosed",
+        "unopened}",
+        "{}",
+        "{a}{b}",
+        "{a.b}",
+        "{python}",
+        "./",
+        "./.",
+        "././.",
+        "./..",
+        "./../tool",
+        "./../file/tool",
+        "./a/../../tool",
+        "./a/..",
+        "./tool/",
+        "./tool/.",
+        "./bin/./.",
+        ".//etc/passwd",
+    ] {
         assert!(
-            Program::new(&[bad.to_owned()], dir).is_err(),
+            Program::new(&[bad.to_owned()], &requires, dir, Os::Linux).is_err(),
             "{bad:?} should be rejected"
         );
     }
+}
+
+#[test]
+fn program_accepts_local_commands_inside_the_plugin_directory() {
+    let dir = TempDir::new().unwrap();
+    let plugin_dir = dir.path().join("file");
+    fs::create_dir_all(plugin_dir.join("bin")).unwrap();
+    fs::write(plugin_dir.join("bin").join("tool"), "").unwrap();
+
+    for cmd in ["./bin/tool", "./bin/missing", "./missing/tool"] {
+        let rel = cmd.strip_prefix("./").unwrap();
+        assert_eq!(
+            Program::new(&[cmd.to_owned()], &[], &plugin_dir, Os::Linux),
+            Ok(Program::Local(plugin_dir.join(rel))),
+            "{cmd:?} should be accepted"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn program_rejects_local_commands_that_leave_the_plugin_directory_through_links() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new().unwrap();
+    let plugin_dir = dir.path().join("file");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::create_dir_all(outside.join("inner")).unwrap();
+    fs::write(outside.join("tool"), "").unwrap();
+    fs::write(plugin_dir.join("real"), "").unwrap();
+
+    symlink(&outside, plugin_dir.join("bin")).unwrap();
+    symlink(outside.join("tool"), plugin_dir.join("tool")).unwrap();
+    symlink(dir.path().join("nowhere"), plugin_dir.join("dangling")).unwrap();
+    symlink(plugin_dir.join("real"), plugin_dir.join("alias")).unwrap();
+
+    for bad in [
+        "./bin/tool",
+        "./bin/missing",
+        "./bin/inner/missing",
+        "./tool",
+        "./dangling",
+    ] {
+        assert!(
+            Program::new(&[bad.to_owned()], &[], &plugin_dir, Os::Linux).is_err(),
+            "{bad:?} should be rejected"
+        );
+    }
+
+    assert_eq!(
+        Program::new(&["./alias".to_owned()], &[], &plugin_dir, Os::Linux),
+        Ok(Program::Local(plugin_dir.join("alias"))),
+        "a link that stays in the plugin directory should be accepted"
+    );
+
+    // The plugin directory itself may be a link.
+    let linked_dir = dir.path().join("linked");
+    symlink(&plugin_dir, &linked_dir).unwrap();
+    assert_eq!(
+        Program::new(&["./real".to_owned()], &[], &linked_dir, Os::Linux),
+        Ok(Program::Local(linked_dir.join("real")))
+    );
 }
 
 #[test]
@@ -150,7 +294,10 @@ fn collect_uses_explicit_plugin_path_instead_of_search_paths() {
     );
     write_manifest(
         &explicit_dir,
-        &valid_manifest("file", "{python}", Some("from explicit")),
+        &format!(
+            "{}requires = [\"python\"]\n",
+            valid_manifest("file", "{python}", Some("from explicit"))
+        ),
     );
 
     let plugins = BTreeMap::from([("file".to_owned(), plugin_cfg(Some(explicit_dir.clone())))]);
@@ -196,13 +343,12 @@ fn collect_rejects_manifest_with_mismatched_name() {
     write_manifest(&plugin_dir, &valid_manifest("other", "./file", None));
 
     let plugins = BTreeMap::from([("file".to_owned(), plugin_cfg(None))]);
-    assert!(
-        matches!(
-            collect(&plugins, &[dir.path().to_path_buf()], HOST),
-            Err(Error::Manifest { .. })
-        ),
-        "mismatched manifest name should be rejected"
-    );
+    match collect(&plugins, &[dir.path().to_path_buf()], HOST) {
+        Err(Error::Manifest { path, .. }) => {
+            assert_eq!(path, plugin_dir.join(MANIFEST_FILE_NAME));
+        }
+        r => panic!("unexpected result: {r:?}"),
+    }
 }
 
 #[test]
@@ -219,6 +365,14 @@ fn collect_rejects_manifest_with_invalid_command() {
         ),
         "invalid command in manifest should be rejected"
     );
+
+    write_manifest(&plugin_dir, &valid_manifest("file", "{python}", None));
+    match collect(&plugins, &[dir.path().to_path_buf()], HOST) {
+        Err(Error::Manifest { path, .. }) => {
+            assert_eq!(path, plugin_dir.join(MANIFEST_FILE_NAME));
+        }
+        r => panic!("unexpected result: {r:?}"),
+    }
 }
 
 #[test]

@@ -99,6 +99,8 @@ The [capabilities](config.md#runtimes) the plugin needs, such as the interpreter
 it runs on or programs it calls while it works. Names use ASCII letters, digits,
 `-` and `_`.
 
+A capability MUST NOT be listed more than once.
+
 Before it starts the plugin, the core resolves each capability to the absolute
 path of an executable, using the user's bindings or the resource that provides
 it. The plugin receives the paths in the [handshake](protocol.md#handshake) as
@@ -116,9 +118,14 @@ the program, in one of three forms:
 | `{<name>}`    | `"{python}"`     | The executable resolved for a capability. `<name>` MUST be in `requires`.     |
 | absolute path | `"/usr/bin/env"` | A program elsewhere on the system. Discouraged, see below.                    |
 
-Anything else, such as a bare program name, is an error. On Windows, the core
-adds `.exe` to a `./<path>` program that has no extension, so the same manifest
-works on every operating system.
+Anything else, such as a bare program name, is an error. A `./<path>` program
+MUST NOT end in `/` or `/.`, and it MUST NOT leave the plugin directory, neither
+with `..` nor through a symbolic link that points outside of it.
+
+On Windows, the core adds `.exe` to a `./<path>` program unless it already ends
+in `.exe`, `.com`, `.bat`, or `.cmd`, so the same manifest works on every
+operating system. The core adds `.exe` to the whole name, so `./tool-1.2`
+becomes `./tool-1.2.exe`.
 
 The rest of the elements are passed to the program as arguments as they are.
 They are not expanded, and the core does not run them through a shell. Since the
@@ -151,7 +158,9 @@ config's resource's own [`provides`](config.md#provides). Either way, when a
 resource provides a capability, the plugin MUST report the location of its
 executable in the results of `plan` and `apply`, see [plan](protocol.md#plan).
 
-A plugin that provides a capability MUST NOT require the same capability.
+A plugin that provides a capability MUST NOT require the same capability. Each
+capability MUST be provided by at most one resource type, and listed at most
+once in its `provides`.
 
 ## Checks
 
@@ -162,10 +171,12 @@ When it loads a manifest, the core checks that:
 - `name` is valid and matches the key in the configuration.
 - `protocols` contains a version the core speaks.
 - `command` is not empty, and its first element has one of the allowed forms. A
-  `./<path>` program stays inside the plugin directory, and a capability is
+  `./<path>` program stays inside the plugin directory, also after following the
+  symbolic links that exist when the manifest is loaded, and a capability is
   listed in `requires`.
-- Names in `requires`, `resources` and `provides` are valid, and no capability
-  is both required and provided.
+- Names in `requires`, `resources`, and `provides` are valid, no capability is
+  listed twice in `requires` or provided by more than one resource type, and no
+  capability is both required and provided.
 
 Any failure is an error that names the manifest file. Whether the executable
 exists is checked when the plugin is started.

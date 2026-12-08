@@ -1,7 +1,8 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    result,
 };
 
 use serde::Deserialize;
@@ -52,18 +53,88 @@ impl Manifest {
             }
         };
 
-        if !manifest.protocols().contains(&version::PLUGIN_PROTOCOL) {
-            return Err(Error::Manifest {
-                path: manifest_path.to_path_buf(),
-                reason: format!(
-                    "plugin supports protocol versions {:?}, wanted {}",
-                    manifest.protocols(),
-                    version::PLUGIN_PROTOCOL
-                ),
-            });
-        }
+        manifest.validate().map_err(|reason| Error::Manifest {
+            path: manifest_path.to_path_buf(),
+            reason,
+        })?;
 
         Ok(manifest)
+    }
+
+    fn validate(&self) -> result::Result<(), String> {
+        if !is_valid_name(self.name()) {
+            return Err(format!("invalid plugin name \"{}\"", self.name()));
+        }
+
+        if !self.protocols().contains(&version::PLUGIN_PROTOCOL) {
+            return Err(format!(
+                "plugin supports protocol versions {:?}, wanted {}",
+                self.protocols(),
+                version::PLUGIN_PROTOCOL
+            ));
+        }
+
+        let mut required = BTreeSet::new();
+        for cap in self.requires() {
+            if !is_valid_name(cap) {
+                return Err(format!("invalid required capability name \"{cap}\""));
+            }
+
+            if !required.insert(cap.as_str()) {
+                return Err(format!(
+                    "capability \"{cap}\" is listed more than once in `requires`"
+                ));
+            }
+        }
+
+        // Maps each provided capability to the resource type that provides it.
+        let mut provided = BTreeMap::new();
+        for (resource_type, resource) in self.resources() {
+            self.validate_resource(resource_type, resource, &mut provided)?;
+        }
+
+        Ok(())
+    }
+
+    fn validate_resource<'a>(
+        &self,
+        resource_type: &'a str,
+        resource: &'a Resource,
+        provided: &mut BTreeMap<&'a str, &'a str>,
+    ) -> result::Result<(), String> {
+        if !is_valid_name(resource_type) {
+            return Err(format!("invalid resource type name \"{resource_type}\""));
+        }
+
+        for cap in &resource.provides {
+            if !is_valid_name(cap) {
+                return Err(format!(
+                    "invalid provided capability name \"{cap}\" in resource \"{resource_type}\""
+                ));
+            }
+
+            if self.requires().contains(cap) {
+                return Err(format!(
+                    "capability \"{cap}\" is both required and provided by resource \"{resource_type}\""
+                ));
+            }
+
+            match provided.insert(cap.as_str(), resource_type) {
+                None => {}
+                Some(other) if other == resource_type => {
+                    return Err(format!(
+                        "capability \"{cap}\" is listed more than once in `provides` of resource \"{resource_type}\""
+                    ));
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "capability \"{cap}\" is provided by both resource \"{other}\" and \"{resource_type}\""
+                    ));
+                }
+            }
+        }
+
+        Ok(())
     }
 
     #[must_use]
@@ -141,7 +212,6 @@ pub struct File {
 pub(super) struct Resource {
     #[expect(dead_code, reason = "will be used")]
     description: Option<String>,
-    #[expect(dead_code, reason = "will be used")]
     #[serde(default)]
     provides: Vec<String>,
 }
@@ -151,6 +221,12 @@ pub(super) struct Resource {
 struct Header {
     #[serde(rename = "manifest")]
     manifest_version: Version,
+}
+
+pub(super) fn is_valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Finds and loads the manifests for all enabled plugins.
@@ -166,11 +242,7 @@ pub(super) fn collect(
     let mut found = Vec::new();
 
     for (key, value) in plugins {
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
+        if !is_valid_name(key) {
             return Err(Error::Name(key.clone()));
         }
 
@@ -235,10 +307,9 @@ fn search(
 
     if manifest.name() != name {
         return Err(Error::Manifest {
-            path: path.clone(),
+            path: path.join(MANIFEST_FILE_NAME),
             reason: format!(
-                "manifest in {} advertises name \"{}\", expected \"{name}\"",
-                path.display(),
+                "manifest advertises name \"{}\", expected \"{name}\"",
                 manifest.name()
             ),
         });
@@ -397,6 +468,158 @@ command = ["./file"]
         assert!(
             matches!(Manifest::new(&path), Err(Error::Manifest { .. })),
             "unknown field in manifest should fail"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_names_in_manifest() {
+        let dir = TempDir::new().unwrap();
+        let bad_names = ["", "a/b", "a.b", "a b", "café"];
+
+        for bad in bad_names {
+            let path = write_manifest(dir.path(), &valid_manifest(bad, "./file", None));
+            assert!(
+                matches!(Manifest::new(&path), Err(Error::Manifest { .. })),
+                "invalid plugin name {bad:?} should be rejected"
+            );
+
+            let base = valid_manifest("file", "./file", None);
+            let req_path = write_manifest(dir.path(), &format!("{base}requires = [\"{bad}\"]\n"));
+            assert!(
+                matches!(Manifest::new(&req_path), Err(Error::Manifest { .. })),
+                "invalid required capability {bad:?} should be rejected"
+            );
+
+            let res_path = write_manifest(
+                dir.path(),
+                &format!(
+                    r#"
+manifest = 0
+name = "file"
+version = "0.1.0"
+protocols = [{}]
+command = ["./file"]
+resources = {{ "{bad}" = {{}} }}
+"#,
+                    version::PLUGIN_PROTOCOL
+                ),
+            );
+            assert!(
+                matches!(Manifest::new(&res_path), Err(Error::Manifest { .. })),
+                "invalid resource type {bad:?} should be rejected"
+            );
+
+            let prov_path = write_manifest(
+                dir.path(),
+                &format!(
+                    r#"
+manifest = 0
+name = "file"
+version = "0.1.0"
+protocols = [{}]
+command = ["./file"]
+
+[resources.install]
+provides = ["{bad}"]
+"#,
+                    version::PLUGIN_PROTOCOL
+                ),
+            );
+            assert!(
+                matches!(Manifest::new(&prov_path), Err(Error::Manifest { .. })),
+                "invalid provided capability {bad:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_capabilities() {
+        let dir = TempDir::new().unwrap();
+        let header = format!(
+            r#"
+manifest = 0
+name = "file"
+version = "0.1.0"
+protocols = [{}]
+command = ["./file"]
+"#,
+            version::PLUGIN_PROTOCOL
+        );
+
+        for (bad, why) in [
+            (
+                "requires = [\"git\", \"git\"]\n",
+                "duplicate required capability",
+            ),
+            (
+                "[resources.a]\nprovides = [\"x\", \"x\"]\n",
+                "duplicate provided capability in one resource",
+            ),
+            (
+                "[resources.a]\nprovides = [\"x\"]\n[resources.b]\nprovides = [\"x\"]\n",
+                "capability provided by two resources",
+            ),
+        ] {
+            let path = write_manifest(dir.path(), &format!("{header}{bad}"));
+            assert!(
+                matches!(Manifest::new(&path), Err(Error::Manifest { .. })),
+                "{why} should be rejected"
+            );
+        }
+
+        let ok = "[resources.a]\nprovides = [\"x\"]\n[resources.b]\nprovides = [\"y\"]\n";
+        let path = write_manifest(dir.path(), &format!("{header}{ok}"));
+        assert!(
+            Manifest::new(&path).is_ok(),
+            "distinct provided capabilities should be allowed"
+        );
+    }
+
+    #[test]
+    fn rejects_self_required_capability() {
+        let dir = TempDir::new().unwrap();
+        let bad_path = write_manifest(
+            dir.path(),
+            &format!(
+                r#"
+manifest = 0
+name = "python"
+version = "0.1.0"
+protocols = [{}]
+requires = ["python"]
+command = ["./python"]
+
+[resources.install]
+provides = ["python"]
+"#,
+                version::PLUGIN_PROTOCOL
+            ),
+        );
+        assert!(
+            matches!(Manifest::new(&bad_path), Err(Error::Manifest { .. })),
+            "capability both required and provided should be rejected"
+        );
+
+        let ok_path = write_manifest(
+            dir.path(),
+            &format!(
+                r#"
+manifest = 0
+name = "python"
+version = "0.1.0"
+protocols = [{}]
+requires = ["git"]
+command = ["./python"]
+
+[resources.install]
+provides = ["python"]
+"#,
+                version::PLUGIN_PROTOCOL
+            ),
+        );
+        assert!(
+            Manifest::new(&ok_path).is_ok(),
+            "distinct required and provided capabilities should be allowed"
         );
     }
 }
