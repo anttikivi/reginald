@@ -1,16 +1,15 @@
 # Reginald Configuration
 
-This document is the reference for the user's configuration file. The
-configuration format is unstable and may change without notice.
+This document is the reference for Reginald's configuration file. The format is
+still unstable and may change without notice.
 
 ## Overview
 
-The configuration file is a [TOML](https://toml.io) file that describes the
-desired state of a machine. It lists the _plugins_ Reginald uses and the
-_resources_ it manages with them. A resource is one thing on the system, such as
-a symbolic link, a package, or an installed programming language. Its _type_
-says which plugin handles it, and its `params` describe the state the plugin
-should bring it to.
+A Reginald configuration is a [TOML](https://toml.io) file that describes the
+desired state of a machine. It declares the _plugins_ you want to use and the
+_resources_ they manage. Each resource represents one thing on the system, such
+as a symlink, a package, or a language runtime. Its _type_ identifies which
+plugin handles it, and its `params` describe the target state.
 
 ```toml
 [plugins.file]
@@ -24,48 +23,47 @@ target = "~/.config/nvim"
 symbolic = true
 ```
 
-A run handles every enabled resource in dependency order. `reginald plan` shows
-what would change and `reginald apply` makes the changes. A configuration is
-meant to describe a complete run: everything a run needs, including the
-programming languages the plugins are written in, can be installed by resources
-in the same file, so the same file gives the same result on a new machine and on
-one that is already set up.
+During a run, Reginald processes every enabled resource in dependency order.
+`reginald plan` previews what would change, and `reginald apply` makes those
+changes. A configuration is designed to be self-contained: even the language
+runtimes that plugins depend on can be installed as resources in the same
+configuration file so running it should always produce the same results.
 
-Unknown keys are an error everywhere in the file, except inside resource
-`params` which belong to the plugin.
+Unknown keys are rejected everywhere in the file except inside resource
+`params`, which are validated by the plugin itself.
 
 ## Names
 
-| name                                                    | allowed characters                                             |
-| ------------------------------------------------------- | -------------------------------------------------------------- |
-| Plugin names, type names, and [capabilities](#runtimes) | ASCII letters, digits, `-` and `_`. Not empty.                 |
-| Resource names                                          | Any non-empty string. Letters, digits and `-` are recommended. |
+| Name                                                    | Allowed characters                                              |
+| ------------------------------------------------------- | --------------------------------------------------------------- |
+| Plugin names, type names, and [capabilities](#runtimes) | Non-empty; ASCII letters, digits, `-`, and `_`.                 |
+| Resource names                                          | Any non-empty string. Letters, digits, and `-` are recommended. |
 
-A resource type is written as `<plugin>.<type>`, for example `file.link`, where
-`<plugin>` is the name of the plugin and `<type>` is one of the types in its
-manifest.
+Resource types are written as `<plugin>.<type>`, such as `file.link`, where
+`<plugin>` is the plugin name and `<type>` is one of the resource types declared
+in its manifest.
 
 ## Locating the file
 
-If `-c FILE` (`--config`) is given, or otherwise `REGINALD_CONFIG_FILE` is set
-and not empty, Reginald reads that file and fails if it does not exist. A
-relative path is resolved after `-C` has been applied.
+If `-c FILE` (`--config`) is passed, or `REGINALD_CONFIG_FILE` environment
+variable is set to a non-empty value, Reginald reads that value as the
+configuration file path. Relative paths are resolved after all `-C` (`--chdir`)
+options are applied.
 
-Otherwise Reginald searches the following paths in order and uses the first one
-it can read. Later files are ignored. A file that exists but cannot be opened
-because of missing permissions is skipped with a warning. Any other read error
-stops the run.
+Otherwise, Reginald checks the paths below in order and uses the first readable
+file, ignoring any later ones. Any file that cannot be opened due to
+insufficient permissions is skipped.
 
-On Linux and macOS, following the
+On Linux and Unix, Reginald follows the
 [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir-spec/latest/):
 
 1. `$XDG_CONFIG_HOME/reginald/config.toml`
 2. `$XDG_CONFIG_HOME/reginald.toml`
-3. For each directory in `$XDG_CONFIG_DIRS`, `reginald/config.toml` and
-   `reginald.toml` in it.
+3. `reginald/config.toml` and `reginald.toml` inside each directory in
+   `$XDG_CONFIG_DIRS`, in order.
 
-`XDG_CONFIG_HOME` defaults to `~/.config` and `XDG_CONFIG_DIRS` to `/etc/xdg`.
-As the specification requires, relative values in these variables are ignored.
+`XDG_CONFIG_HOME` defaults to `~/.config` and `XDG_CONFIG_DIRS` defaults to
+`/etc/xdg`. Relative paths in these variables are ignored.
 
 On Windows:
 
@@ -73,84 +71,87 @@ On Windows:
 2. `%APPDATA%\reginald\config.toml`
 3. `%PROGRAMDATA%\reginald\config.toml`
 
-The folders are looked up with the Windows Known Folders API, not from the
-environment variables.
+These paths are resolved through the Windows Known Folders API and not by
+reading the enrironment variables directly.
 
 ## Working directory and relative paths
 
-`-C DIR` (`--chdir`) makes Reginald run as if it was started in `DIR`. It can be
-given more than once, and each one is relative to the previous one. Without
-`-C`, `REGINALD_CHDIR` is used if it is set and not empty.
+`-C DIR` (`--chdir`) runs Reginald as though it had been started in `DIR`. You
+can pass `-C` more than once, and each directory is resolved relative to the
+previous one. When `-C` is not given, Reginald falls back to the
+`REGINALD_CHDIR` environment variable if it is set and non-empty.
 
-Relative paths in the configuration are resolved against the working directory.
-The working directory is also the `base_dir` that plugins resolve relative paths
-in `params` against, see [paths](protocol.md#paths).
+Relative paths in the configuration are resolved against this working directory.
+It is also passed to plugins as `base_dir` for resolving relative paths inside
+`params` (see [paths](protocol.md#paths)).
 
 ## Settings and their precedence
 
-Some settings can be given on the command line, in the environment, and in the
-file. The first source in the following order that sets a value wins:
+Several top-level settings can be configured via CLI flags, environment
+variables, or the configuration file. The highest-precedence source that sets a
+value wins:
 
-1. Command-line flag.
-2. Environment variable.
-3. [Global overrides](#overrides) that match the host.
-4. The top level of the file.
-5. The default.
+1. Command-line flag
+2. Environment variable
+3. Matching [global overrides](#overrides)
+4. Top-level key in the configuration file
+5. Built-in default
 
-| setting       | flag                      | environment variable   |
+| Setting       | Flag                      | Environment variable   |
 | ------------- | ------------------------- | ---------------------- |
 | `log-level`   | `--log-level`, `-q`, `-v` | `REGINALD_LOG_LEVEL`   |
 | `plugin-path` | `-P`, `--plugin-path`     | `REGINALD_PLUGIN_PATH` |
 | `jobs`        | `-j`, `--jobs`            | `REGINALD_JOBS`        |
 
-`-q` sets the level to `error`. `-v` sets it to `info`, `-vv` to `debug` and
-`-vvv` to `trace`. `-q`, `-v` and `--log-level` cannot be combined.
+`-q` sets the log level to `error`, `-v` to `info`, `-vv` to `debug`, and `-vvv`
+to `trace`. `-q`, `-v`, and `--log-level` are mutually exclusive.
 
-An invalid value in one of these environment variables is an error, even when
-the command does not use the setting. It is ignored when the matching flag is
-given.
+An invalid value in one of these environment variables causes an error even if
+the subcommand does not use that setting, unless the corresponding CLI flag
+overrides it.
 
 ## Top-level keys
 
-| key           | type               | default                   | meaning                                                      |
-| ------------- | ------------------ | ------------------------- | ------------------------------------------------------------ |
-| `log-level`   | string             | `"warn"`                  | `off`, `error`, `warn`, `info`, `debug` or `trace`.          |
-| `plugin-path` | string or string[] | see [below](#plugin-path) | Directories to search for plugins, in order of precedence.   |
-| `jobs`        | integer            | number of logical CPUs    | How many plugins may work at the same time. `0` is no limit. |
-| `plugins`     | table              | `{}`                      | The plugins, see [plugins](#plugins).                        |
-| `resources`   | table              | `{}`                      | The resources, see [resources](#resources).                  |
-| `override`    | table              | `{}`                      | Host-specific changes, see [overrides](#overrides).          |
+| Key           | Type               | Default                   | Meaning                                                          |
+| ------------- | ------------------ | ------------------------- | ---------------------------------------------------------------- |
+| `log-level`   | string             | `"warn"`                  | `off`, `error`, `warn`, `info`, `debug`, or `trace`.             |
+| `plugin-path` | string or string[] | see [below](#plugin-path) | Directories to search for plugins, in order of precedence.       |
+| `jobs`        | integer            | number of logical CPUs    | Maximum number of plugins running concurrently. `0` is no limit. |
+| `plugins`     | table              | `{}`                      | Plugin declarations; see [plugins](#plugins).                    |
+| `resources`   | table              | `{}`                      | Resource declarations; see [resources](#resources).              |
+| `override`    | table              | `{}`                      | Host-specific overrides; see [overrides](#overrides).            |
 
 ### `plugin-path`
 
-A single path or a list of paths. `~` and environment variables are
-[expanded](#variable-expansion). An empty list means that plugins are only found
-through their [`path`](#plugins).
+Accepts either a single path or a list of paths. `~` and environment variables
+are [expanded](#variable-expansion). Setting this to an empty list disables
+search paths so plugins are only loaded via an explicit [`path`](#plugins).
 
-`-P` (repeatable) or `REGINALD_PLUGIN_PATH` (a list separated by `:`, or `;` on
-Windows) replaces the paths from the file completely. Their values are used as
-given, without expansion, since your shell should have already expanded them.
+Passing `-P` (which can be repeated) or setting `REGINALD_PLUGIN_PATH`
+(separated by `:` on Unix or `;` on Windows) completely replaces `plugin-path`
+from the file. Those values are taken as-is without expansion, since your shell
+is expected to expand them.
 
-When nothing sets it, the plugin path is:
+When nothing sets `plugin-path`, Reginald uses:
 
-- On Linux and macOS: `$XDG_DATA_HOME/reginald/plugins`, followed by
+- On Linux and Unix: `$XDG_DATA_HOME/reginald/plugins`, followed by
   `reginald/plugins` in each directory of `$XDG_DATA_DIRS`. `XDG_DATA_HOME`
-  defaults to `~/.local/share` and `XDG_DATA_DIRS` to
+  defaults to `~/.local/share` and `XDG_DATA_DIRS` defaults to
   `/usr/local/share:/usr/share`.
-- On Windows: `%LOCALAPPDATA%\reginald\plugins` followed by
-  `%PROGRAMDATA%\reginald\plugins`. Plugins are installed software, so the
+- On Windows: `%LOCALAPPDATA%\reginald\plugins`, followed by
+  `%PROGRAMDATA%\reginald\plugins`. Because plugins are installed software, the
   roaming folder is not searched.
 
 ### `jobs`
 
-The core runs at most one process of each plugin and sends it one request at a
-time, so `jobs` limits how many plugins work at the same time. An integer from
-`0` to `255`. `0` means no limit.
+Reginald runs at most one process per plugin and sends it one request at a time,
+so `jobs` controls how many plugins can work in parallel. Valid values are
+integers from `0` to `255`, where `0` means no limit.
 
 ## Plugins
 
-Every plugin that the configuration uses is listed under `plugins`, keyed by its
-name. The entry can be empty.
+Every plugin referenced in the configuration must be declared under `plugins`,
+keyed by its name. The table itself can be empty.
 
 ```toml
 [plugins.file]
@@ -159,23 +160,23 @@ name. The entry can be empty.
 path = "~/src/reginald-python"
 ```
 
-| key        | type    | default | meaning                                                                             |
-| ---------- | ------- | ------- | ----------------------------------------------------------------------------------- |
-| `enable`   | boolean | `true`  | `false` disables the plugin, see [enabling and disabling](#enabling-and-disabling). |
-| `path`     | string  |         | The plugin directory. If given, the plugin path is not searched.                    |
-| `runtimes` | table   | `{}`    | Bindings for the plugin's runtimes, see [runtimes](#runtimes).                      |
-| `when`     | table   |         | The hosts the entry applies to, see [host conditions](#host-conditions).            |
+| Key        | Type    | Default | Meaning                                                                                      |
+| ---------- | ------- | ------- | -------------------------------------------------------------------------------------------- |
+| `enable`   | boolean | `true`  | Set to `false` to disable the plugin; see [enabling and disabling](#enabling-and-disabling). |
+| `path`     | string  |         | Explicit path to the plugin directory. Skips searching `plugin-path`.                        |
+| `runtimes` | table   | `{}`    | Explicit bindings for the plugin's runtimes; see [runtimes](#runtimes).                      |
+| `when`     | table   |         | Hosts this entry applies to; see [host conditions](#host-conditions).                        |
 
-Without `path`, Reginald looks for `<name>/plugin.toml` in each directory of the
-[plugin path](#plugin-path) and uses the first one it finds. With `path`, it
-only looks for `plugin.toml` directly in that directory. `~` and environment
-variables in `path` are [expanded](#variable-expansion).
+Without `path`, Reginald searches each directory in
+[`plugin-path`](#plugin-path) for `<name>/plugin.toml` and uses the first match.
+With `path`, it looks for `plugin.toml` directly inside that directory instead.
+`~` and environment variables in `path` are [expanded](#variable-expansion).
 
-The `name` in the manifest must match the key of the entry.
+The `name` field in the plugin's manifest must match its key under `plugins`.
 
 ## Resources
 
-Resources are listed under `resources`, keyed by their name.
+Resources are declared under `resources`, keyed by their name.
 
 ```toml
 [resources.dotfiles-bin]
@@ -188,99 +189,100 @@ target = "~/.local/bin"
 symbolic = true
 ```
 
-| key          | type     | default    | meaning                                                                               |
-| ------------ | -------- | ---------- | ------------------------------------------------------------------------------------- |
-| `type`       | string   | (required) | `<plugin>.<type>`. Selects the plugin and the kind of resource.                       |
-| `params`     | table    | `{}`       | The desired state, passed to the plugin.                                              |
-| `depends-on` | string[] | `[]`       | Names of resources that must be handled before this one.                              |
-| `provides`   | string[] | `[]`       | Capabilities this resource provides, in addition to those of its type.                |
-| `enable`     | boolean  | `true`     | `false` disables the resource, see [enabling and disabling](#enabling-and-disabling). |
-| `when`       | table    |            | The hosts the entry applies to, see [host conditions](#host-conditions).              |
+| Key          | Type     | Default    | Meaning                                                                                        |
+| ------------ | -------- | ---------- | ---------------------------------------------------------------------------------------------- |
+| `type`       | string   | (required) | `<plugin>.<type>`. Selects the plugin and resource type.                                       |
+| `params`     | table    | `{}`       | Desired state passed through to the plugin.                                                    |
+| `depends-on` | string[] | `[]`       | Resources that must finish before this one runs.                                               |
+| `provides`   | string[] | `[]`       | Extra capabilities this resource provides beyond those declared by its type.                   |
+| `enable`     | boolean  | `true`     | Set to `false` to disable the resource; see [enabling and disabling](#enabling-and-disabling). |
+| `when`       | table    |            | Hosts this entry applies to; see [host conditions](#host-conditions).                          |
 
 ### `type`
 
-The plugin named in `type` must be listed under `plugins`, and the type must be
-one of the types in its manifest.
+The plugin named before the dot must be declared under `plugins`, and the type
+after the dot must exist as a resource in that plugin's manifest.
 
 ### `params`
 
-`params` belong to the plugin. Reginald does not interpret them, apart from two
-things:
+`params` are owned by the plugin. Reginald does not interpret them beyond two
+steps:
 
-- It [expands environment variables](#variable-expansion) in every string,
-  including strings in nested arrays and tables, but not in keys. It does not
-  expand `~`, because it does not know which strings are paths. The plugin
-  expands `~` in the fields that are paths.
-- It converts the values to JSON for the plugin. Dates, times, `inf`, and `nan`
-  may not be used. See [values](protocol.md#values).
+- It [expands environment variables](#variable-expansion) in every string value,
+  including strings nested inside arrays and tables, but never in table keys. It
+  leaves `~` untouched because it cannot tell which strings are paths; plugins
+  handle `~` expansion for path fields themselves.
+- It converts the values to JSON before sending them to the plugin, so TOML
+  dates, times, `inf`, and `nan` are not allowed (see
+  [values](protocol.md#values)).
 
-The plugin validates `params`, and rejects unknown keys and values of the wrong
-type. Relative paths are resolved against the
+The plugin validates `params` and rejects unknown keys or mismatched types.
+Relative paths are resolved against the
 [working directory](#working-directory-and-relative-paths).
 
 ### `depends-on`
 
-A resource is handled only after every resource it depends on has been handled
-successfully. If a dependency fails, its dependents are skipped. Resources that
-do not depend on each other may run in parallel, up to [`jobs`](#jobs). The core
-starts the resources that are ready to run in the order of their names, so runs
-with `jobs = 1` always go in the same order.
+A resource only runs once all of its dependencies have succeeded. If a
+dependency fails, anything depending on it is skipped. Independent resources may
+run in parallel up to the [`jobs`](#jobs) limit. Ready resources are started in
+alphabetical order by name, so setting `jobs = 1` always runs them in the same
+order.
 
-Plugins add dependencies of their own through their [runtimes](#runtimes).
+Plugins can also introduce implicit dependencies through their
+[runtimes](#runtimes).
 
-A dependency on a resource that is not defined anywhere in the file is an error.
-For dependencies on resources that do not apply to the host or are disabled, see
-[enabling and disabling](#enabling-and-disabling). A dependency cycle is an
-error.
+Depending on an undefined resource or creating a dependency cycle is an error.
+For dependencies on disabled resources or resources excluded by `when`, see
+[enabling and disabling](#enabling-and-disabling).
 
 ### `provides`
 
-The [capabilities](#runtimes) the resource provides. A resource provides the
-capabilities that the manifest declares for its type, plus the ones listed here.
-Listing them here is needed for types that can install many different things.
-For example, a resource that installs Node.js with a general installer like the
-system package manager would have `provides = ["node"]`.
+Lists extra [capabilities](#runtimes) that this resource provides, in addition
+to any declared for its type in the plugin manifest. This is useful for generic
+resource types that can install many different things: for instance, a resource
+that installs Node.js through a system package manager would set
+`provides = ["node"]`.
 
 ## Runtimes
 
-A plugin can be written in a language that needs a runtime, such as Python, or
-call other programs while it works. These needs are called _capabilities_. A
-capability is a name, like `python`, that stands for an executable on the
-system. A plugin declares the capabilities it needs in its manifest with
-[`requires`](manifest.md#requires), and its `command` can start with one of
-them, like `{python}`.
+Some plugins are written in interpreted languages like Python or invoke external
+programs to do their work. Those dependencies are called _capabilities_: a
+capability is a name such as `python` that maps to an executable on the system.
+A plugin lists the capabilities it needs under
+[`requires`](manifest.md#requires) in its manifest, and its `command` can launch
+with one using placeholder syntax like `{python}`.
 
-Reginald finds the executable for each capability before it starts the plugin:
+Before starting a plugin, Reginald resolves each required capability in order:
 
-1. If the plugin's `runtimes` binds the capability, the binding is used.
+1. If the plugin's `runtimes` table binds the capability, use that binding.
 2. Otherwise, if exactly one enabled resource on this host provides the
-   capability, that resource is used.
-3. Otherwise it is an error.
+   capability, use that resource.
+3. Otherwise, fail with an error.
 
-Reginald never looks a capability up from `PATH`, because the result would
-depend on what happens to be installed. To use an executable that is already on
-the system, bind it with `path`.
+Reginald never searches `PATH` for capabilities, since doing so would make runs
+depend on whatever happens to be installed on the machine. If you want to use an
+existing system executable, bind it explicitly with `path`.
 
-A binding is a table with exactly one key:
+Each runtime binding is a table with a single key:
 
-| key        | meaning                                                                                                                      |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `path`     | The executable to use. `~` and environment variables are [expanded](#variable-expansion). Must exist when the plugin starts. |
-| `resource` | The name of a resource that provides the capability.                                                                         |
+| Key        | Meaning                                                                                                                       |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `path`     | Path to the executable. `~` and environment variables are [expanded](#variable-expansion). Must exist when the plugin starts. |
+| `resource` | Name of a resource that provides the capability.                                                                              |
 
-When a capability comes from a resource, every resource handled by the plugin
-depends on that resource, and so on that resource's own dependencies. The
-resource reports the location of the executable when it is planned or applied
-(see [plan](protocol.md#plan)). When a run only plans and the resource has not
-been applied yet, the location is not known, and the resources of the plugin
-that needs it are reported as unknown until apply.
+When a capability comes from a resource, every resource managed by that plugin
+automatically depends on the providing resource (and transitively on its
+dependencies). The providing resource reports the executable's path when it is
+planned or applied (see [plan](protocol.md#plan)). During `reginald plan`, if
+that resource has not been applied yet and its path is not yet known, resources
+handled by the dependent plugin are reported as unknown until `apply`.
 
-The plugin that provides a capability cannot require it itself. The first
-plugins in such a chain have to be self-contained, for example compiled
-programs.
+A plugin cannot require a capability that it provides itself, so the plugins at
+the base of a dependency chain have to be self-contained (for example, compiled
+binaries).
 
-Example: the `python` plugin's manifest declares that its `install` type
-provides `python`, and the `backup` plugin is written in Python:
+For example, suppose the `python` plugin's manifest says its `install` resource
+type provides `python`, and the `backup` plugin is written in Python:
 
 ```toml
 [plugins.python]
@@ -295,11 +297,11 @@ type = "backup.job"
 params = { source = "~/Documents", schedule = "daily" }
 ```
 
-`backup` needs `python` and exactly one resource provides it, so Reginald
-applies `python` first and then starts `backup` with the Python it installed.
-The user does not need to know which language `backup` is written in. If the
-configuration later gets a second resource that provides `python`, the user
-picks one:
+Because `backup` requires `python` and only one resource provides it, Reginald
+applies `python` first and launches `backup` with the newly installed
+interpreter. You do not even need to know which language `backup` is written in.
+If you later add a second resource that provides `python`, resolve the ambiguity
+by binding one explicitly:
 
 ```toml
 [plugins.backup.runtimes]
@@ -308,12 +310,12 @@ python = { resource = "python" }
 
 ## Host conditions
 
-`when` limits an entry or an override to some hosts. It has two optional keys,
-`os` and `arch`, each a name or a list of names. A host matches if it matches
-every key that is present. A missing key matches every value, and an empty list
-is an error.
+`when` restricts a plugin, resource, or override to specific hosts. It accepts
+two optional keys, `arch` and `os`, each taking either a single value or a list
+of values. A host matches if it satisfies every key present. Omitting a key
+matches all values for that field, while an empty list is an error.
 
-| key    | values                      |
+| Key    | Values                      |
 | ------ | --------------------------- |
 | `os`   | `linux`, `macos`, `windows` |
 | `arch` | `aarch64`, `x86_64`         |
@@ -327,18 +329,19 @@ type = "macos.rosetta"
 when = { os = "macos", arch = "aarch64" }
 ```
 
-An entry whose `when` does not match the host is removed before anything else
-happens, as if it were not in the file. Its paths are not expanded either, so a
-variable that only exists on another operating system does not cause an error.
+If an entry's `when` condition does not match the current host, it is dropped
+before anything else happens, as if it were not in the file. Its paths and
+variables are not expanded either, so referencing an environment variable that
+only exists on another OS will not cause an error.
 
 ## Overrides
 
-Overrides change entries for some hosts. They are arrays of tables under
-`override`:
+Overrides let you tailor settings, plugins, or resources for particular hosts.
+They are defined as arrays of tables under `override`:
 
-- `[[override.global]]` changes the top-level settings.
-- `[[override.plugins.<name>]]` changes the plugin `<name>`.
-- `[[override.resources.<name>]]` changes the resource `<name>`.
+- `[[override.global]]` overrides top-level settings.
+- `[[override.plugins.<name>]]` overrides the plugin `<name>`.
+- `[[override.resources.<name>]]` overrides the resource `<name>`.
 
 ```toml
 [resources.nvim-config]
@@ -350,10 +353,11 @@ when = { os = "windows" }
 params = { target = '%LOCALAPPDATA%\nvim' }
 ```
 
-An override has the same keys as what it changes, plus `when` and `replace`.
-Every key is optional, and an override without `when` applies to every host.
+An override accepts the same keys as the target it modifies, plus `when` and
+`replace`. Every key is optional, and omitting `when` makes the override apply
+to all hosts.
 
-| override    | keys                                                 |
+| Override    | Keys                                                 |
 | ----------- | ---------------------------------------------------- |
 | `global`    | `log-level`, `plugin-path`, `jobs`                   |
 | `plugins`   | `enable`, `path`, `runtimes`                         |
@@ -361,32 +365,31 @@ Every key is optional, and an override without `when` applies to every host.
 
 ### Order
 
-Overrides whose `when` does not match the host are ignored. The rest are applied
-from the least specific to the most specific, so a more specific override wins.
-Specificity is the number of hosts the `when` matches: `{ os = "linux" }` is
-more specific than `{ os = ["linux", "macos"] }`, and
-`{ os = "linux", arch = "x86_64" }` is more specific than both. Overrides that
-are equally specific are applied in the order they appear in the file.
+Overrides whose `when` does not match the current host are skipped. The
+remaining ones are applied from least specific to most specific, so narrower
+rules win. Specificity is determined by how many hosts a `when` clause matches:
+`{ os = "linux" }` is more specific than `{ os = ["linux", "macos"] }`, and
+`{ os = "linux", arch = "x86_64" }` is more specific than both. Ties are broken
+by file order.
 
-Overrides for an entry whose own `when` does not match the host are ignored. An
-override for an entry that is not defined anywhere in the file is an error, even
-if the override does not match the host, because it is most likely a typo.
+Overrides targeting an entry whose own `when` excludes the current host are
+ignored. Targeting an entry that is not defined anywhere in the file is always
+an error even if the override itself does not match the current host.
 
 ### Merging
 
-Values that are a single thing (strings, booleans and integers, like `type`,
-`path`, `enable` and `log-level`) replace the old value.
+Scalar values (strings, booleans, and integers, such as `type`, `path`,
+`enable`, and `log-level`) simply replace the previous value.
 
 Lists and tables are merged by default:
 
-- Lists (`plugin-path`, `depends-on`, `provides`) are appended to.
-- Tables (`runtimes`, `params`) get the new keys, and keys that already exist
-  are replaced. The merge is shallow: a nested table in `params` is replaced as
-  a whole.
+- Lists (`plugin-path`, `depends-on`, `provides`) have the new items appended.
+- Tables (`runtimes`, `params`) gain any new keys and overwrite existing ones.
+  Merging is shallow, so a nested table inside `params` is replaced as a whole.
 
-`replace` makes the override replace instead of merge. It is `true` for every
-mergeable key, a key name, or a list of key names. `false` and `[]` mean the
-default.
+Use `replace` to overwrite mergeable keys instead of merging them. Set it to
+`true` to replace all mergeable keys in the override, or pass a single key name
+or list of key names. `false` and `[]` preserve the default merging behavior.
 
 ```toml
 [[override.global]]
@@ -397,48 +400,50 @@ plugin-path = ['C:\reginald\plugins']
 
 ## Enabling and disabling
 
-`when` and `enable = false` both stop an entry from being used, but they mean
-different things. An entry that does not match the host does not exist on that
-host. A disabled entry exists but is not used.
+Both `when` and `enable = false` prevent an entry from running, but they have
+different semantics. An entry excluded by `when` is treated as if it does not
+exist on that host; a disabled entry still exists in the configuration, it is
+just not used.
 
-| situation                                                            | result                                  |
-| -------------------------------------------------------------------- | --------------------------------------- |
-| `depends-on` names a resource that does not match the host           | The dependency is ignored on this host. |
-| `depends-on` names a disabled resource                               | The dependent is skipped and reported.  |
-| A resource's plugin is disabled                                      | The resource is skipped and reported.   |
-| A resource's plugin is not listed or does not match the host         | Error.                                  |
-| A runtime binding names a disabled resource, or one not on this host | Error.                                  |
+| Situation                                                                 | Result                                  |
+| ------------------------------------------------------------------------- | --------------------------------------- |
+| `depends-on` names a resource excluded by `when` on this host             | The dependency is ignored on this host. |
+| `depends-on` names a disabled resource                                    | The dependent is skipped and reported.  |
+| A resource's plugin is disabled                                           | The resource is skipped and reported.   |
+| A resource's plugin is not declared or is excluded by `when` on this host | Error.                                  |
+| A runtime binding points to a disabled or excluded resource               | Error.                                  |
 
-A disabled plugin is not searched for, so its manifest does not need to exist.
+Reginald does not look up disabled plugins on disk so their manifests do not
+need to exist.
 
 ## Variable expansion
 
-Some values are expanded before they are used:
+Reginald expands variables in certain fields before using them:
 
-| value                        | environment variables | `~` |
+| Value                        | Environment variables | `~` |
 | ---------------------------- | --------------------- | --- |
 | `plugin-path`                | yes                   | yes |
 | `plugins.<name>.path`        | yes                   | yes |
 | `runtimes` `path` bindings   | yes                   | yes |
 | strings in resource `params` | yes                   | no  |
 
-Environment variables are written as `$NAME` or `${NAME}`, and on Windows also
-as `%NAME%`. `$NAME` takes the longest run of ASCII letters, digits and `_`.
-`$$` is a literal `$`, and on Windows `%%` is a literal `%`. On Linux and macOS,
-`%` has no special meaning.
+Environment variables can be written as `$NAME` or `${NAME}`, and on Windows
+also as `%NAME%`. `$NAME` consumes the longest run of ASCII letters, digits, and
+`_`. Write `$$` for a literal `$`, and on Windows `%%` for a literal `%`. On
+Linux and macOS, `%` is treated as a regular character.
 
-Referring to a variable that is not set is an error, not an empty string. So is
-an empty name, an unterminated `${` or `%`, and in `params` a variable whose
-value is not valid Unicode.
+Referencing an unset variable is an error rather than expanding to an empty
+string. Empty variable names, unterminated `${` or `%` sequences, and (inside
+`params`) variables whose values are not valid Unicode are also errors.
 
-`~` is replaced with the user's home directory when it is the whole value or is
-followed by a path separator. `~user` is not supported.
+`~` expands to the user's home directory when it makes up the entire value or is
+immediately followed by a path separator. `~user` syntax is not supported.
 
-Expansion happens after overrides have been applied and only for the entries
-that match the host.
+Expansion runs after overrides are applied, and only for entries that match the
+current host.
 
-Because `params` strings are expanded too, a literal `$` in them must be written
-as `$$`, and on Windows a literal `%` as `%%`.
+Because strings in `params` are expanded too, escape a literal `$` as `$$` (and
+on Windows, a literal `%` as `%%`).
 
 ## Complete example
 

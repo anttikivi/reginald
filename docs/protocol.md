@@ -1,341 +1,331 @@
-# Reginald Plugin Protocol, Version 0 (draft)
+# Reginald Plugin Protocol
 
-Version 0 of the Reginald plugin protocol is unstable and may change without
-notice.
+Version 0 (draft). Version 0 of the Reginald plugin protocol is unstable and may
+change without notice.
 
-The key words MUST, MUST NOT, SHOULD and MAY are used as described in
-[RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
+The key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are used as described
+in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 
 ## Overview
 
-A plugin is an executable that Reginald (the _core_) starts as a child process.
-The core and the plugin exchange
+A plugin is an executable launched by Reginald as a child process. Reginald and
+the plugin communicate using
 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) messages over the plugin's
-standard input and output. Any language that can read lines from standard input
-and write lines to standard output can implement a plugin.
+standard input and standard output, so plugins can be written in any language
+capable of reading and writing lines on stdin and stdout.
 
-The core owns the configuration, the ordering of resources, and all decisions. A
-plugin only knows how to inspect and change one kind of thing on the system (for
-example files, packages, or services).
+Reginald owns the configuration, resource ordering, and execution decisions. A
+plugin is only responsible for inspecting and managing one kind of thing on the
+system, such as files, packages, or services.
 
-This document covers the wire protocol. The plugin manifest, which tells the
-core how to find and start a plugin, is specified in
-[`manifest.md`](manifest.md). The user's configuration is specified in
-[`config.md`](config.md).
+This document specifies the wire protocol. The plugin manifest format is
+specified in [`manifest.md`](manifest.md), and the user configuration format is
+documented in [`config.md`](config.md).
 
 ## Transport
 
-- The core writes requests to the plugin's standard input and reads responses
+- Reginald writes requests to the plugin's standard input and reads responses
   from its standard output.
-- Standard output carries protocol messages and nothing else. The plugin MUST
-  NOT write anything else to standard output, and MUST NOT write anything to
-  standard output before it has received `handshake`.
-- Both sides MUST flush after each message. Otherwise buffering can leave both
-  processes waiting for each other.
-- A plugin that starts child processes (a package manager, say) MUST NOT let
-  them inherit standard input or standard output. A child that reads standard
-  input would consume protocol messages. The plugin MUST capture the output of
-  its children and forward it as `log` notifications, or redirect it to standard
-  error.
-- Standard error is free-form text for humans. The core passes it through to its
-  own log as is, and MUST keep reading it for as long as the plugin runs, so
-  that the plugin never blocks on a full pipe. Printing to standard error is
-  generally discouraged.
-- When standard input reaches end of file, the plugin MUST finish the request it
-  is handling, if any, and then SHOULD exit.
+- Standard output is reserved exclusively for protocol messages. A plugin MUST
+  NOT write anything else to standard output, and MUST NOT write to it before
+  receiving `handshake`.
+- Both sides MUST flush after every message.
+- If a plugin spawns child processes (such as a package manager), it MUST NOT
+  let them inherit standard input or standard output. Instead, the plugin MUST
+  capture its children's output and either forward it via `log` notifications or
+  redirect it to standard error.
+- Standard error is free-form text for humans. Reginald forwards it to its own
+  log as-is and MUST keep draining it for as long as the plugin runs so the
+  plugin never blocks on a full pipe. Writing to standard error is generally
+  discouraged; prefer `log` notifications.
+- When standard input reaches EOF, the plugin MUST finish any in-flight request
+  and then SHOULD exit.
 
 ### Framing
 
-Each message is one JSON object, encoded as UTF-8, serialized without any
-newline character (`0x0A`) inside it, and terminated by a single `\n`. JSON
-escapes newlines inside strings as `\n`, so compact serialization always
-satisfies this.
+Each message is a single UTF-8 JSON object containing no literal newline
+(`0x0A`) bytes, terminated by a single `\n`. Because JSON escapes newlines
+inside strings as `\n`, compact serialization always satisfies this.
 
 ```text
 {"jsonrpc":"2.0","id":1,"method":"handshake","params":{...}}\n
 ```
 
-- A receiver SHOULD ignore a trailing `\r` before `\n` and MUST ignore empty
+- A receiver SHOULD tolerate a trailing `\r` before `\n` and MUST ignore empty
   lines.
-- A plugin answers a line that is not valid JSON with a parse error (`-32700`)
-  with `id` set to `null`, and then continues with the next line. When the core
-  receives an error whose `id` is `null`, the outstanding request counts as
-  failed.
-- The core never sends responses. If the plugin sends a line that is not valid
-  JSON, a message that is not allowed by this document, or a response whose `id`
-  is neither `null` nor the id of the outstanding request, the core kills the
-  plugin and the outstanding request counts as failed.
-- JSON-RPC batch messages (arrays) are not supported. Every message MUST be an
-  object.
+- If a plugin receives a line that is not valid JSON, it replies with a parse
+  error (`-32700`) whose `id` is `null` and moves on to the next line. When
+  Reginald receives an error with `id: null`, it treats the outstanding request
+  as failed.
+- Reginald never sends responses. If a plugin writes invalid JSON, sends a
+  message disallowed by this specification, or replies with an `id` that is
+  neither `null` nor the outstanding request's ID, Reginald kills the plugin and
+  marks the outstanding request as failed.
+- JSON-RPC batch messages (arrays) are not supported. Every message MUST be a
+  JSON object.
 
 ## Messages
 
-The protocol uses a subset of JSON-RPC 2.0. `jsonrpc` MUST always be `"2.0"`.
+The protocol uses a subset of JSON-RPC 2.0, where `jsonrpc` MUST always be
+`"2.0"`.
 
-**Request** (core to plugin). `id` is an integer; the core numbers its requests
-from 1. `params` is an object and MAY be omitted, in which case it means `{}`.
-Arrays are not allowed as `params`.
+**Request** (Reginald to plugin): `id` is an integer, numbered starting from 1
+by Reginald. `params` is an object and MAY be omitted, which is equivalent to
+`{}`. An arrays is not allowed as `params`.
 
 ```json
 { "jsonrpc": "2.0", "id": 1, "method": "plan", "params": {} }
 ```
 
-**Response** (plugin to core). `id` is the id of the request. Exactly one of
-`result` or `error` MUST be present. `result` MAY be `null`: a present `null` is
-not the same as an absent member, and implementations MUST NOT treat them alike.
+**Response** (plugin to Reginald): `id` matches the request's id. Exactly one of
+`result` or `error` MUST be present. `result` MAY be `null`. A present `null` is
+distinct from an omitted member, and implementations MUST NOT treat them as the
+same.
 
 ```json
 {"jsonrpc":"2.0","id":1,"result":{}}
 {"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"permission denied: /etc/hosts"}}
 ```
 
-**Error.** `code` (integer) and `message` (string, for humans) are required.
+**Error**: `code` (integer) and `message` (human-readable string) are required;
 `data` (any JSON value) is optional.
 
-**Notification** (either direction). Same as a request without `id`. The
-receiver MUST NOT respond.
+**Notification** (either direction): formatted like a request without an `id`.
+The receiver MUST NOT respond.
 
 ### Direction and ordering
 
-- The core sends requests and notifications. The plugin sends responses and
-  notifications. In version 0 a plugin MUST NOT send requests.
-- The core runs at most one process of each plugin. It sends one request at a
-  time to a process and waits for its response before the next one. Requests to
-  different plugins MAY run in parallel. The plugin MAY send notifications at
-  any time while a request is outstanding.
-- There is no cancellation. The core MAY set a timeout, but SHOULD NOT set one
-  for `apply` by default, as installing a package can take long. A plugin that
-  does not respond in time is killed and the request counts as failed.
-- The core MUST start plugins so that an interrupt from the terminal (Ctrl-C) is
-  not delivered to them directly, for example in their own process group. When
-  the core is interrupted, it stops sending new requests, waits for the
-  outstanding ones, and shuts the plugins down. A second interrupt MAY kill
-  them.
-- A plugin MUST NOT prompt on the terminal, and MUST run its child processes
+- Reginald sends requests and notifications. The plugin sends responses and
+  notifications. In version 0, a plugin MUST NOT send requests.
+- Reginald runs at most one process per plugin, sending one request at a time
+  and waiting for its response before sending the next. Requests to different
+  plugins MAY run concurrently. A plugin MAY emit notifications at any time
+  while a request is in flight.
+- Requests cannot be cancelled. Reginald MAY enforce a timeout, but SHOULD NOT
+  set one on `apply` by default since operations like package installation can
+  take a long time. If a plugin fails to respond before a timeout expires,
+  Reginald kills it and marks the request as failed.
+- Reginald MUST start plugins in a way that prevents terminal interrupts
+  (Ctrl-C) from being delivered to them directly, such as in their own process
+  group. When interrupted, Reginald stops dispatching new requests, waits for
+  in-flight requests to finish, and shuts the plugins down cleanly. A second
+  interrupt MAY kill them immediately.
+- A plugin MUST NOT prompt on the terminal and MUST run child processes
   non-interactively.
-- A request with an unknown method gets error `-32601`. An unknown notification
-  is ignored.
-- Receivers MUST ignore unknown members in messages, `params` and `result`
-  objects, so fields can be added without breaking older peers. (Resource
-  `params` are user configuration and are handled differently, see
-  [resources](#resources).)
+- A request for an unknown method returns error `-32601`. Unknown notifications
+  are ignored.
+- Receivers MUST ignore unknown fields in protocol messages, `params`, and
+  `result` objects so new fields can be added without breaking older peers.
+  (Resource `params` come from user configuration and follow different rules;
+  see [resources](#resources).)
 
 ### Errors
 
-The standard JSON-RPC codes are used as is: `-32700` parse error, `-32600`
-invalid request, `-32601` method not found, `-32602` invalid params and `-32603`
-internal error. Reginald adds these in the implementation-defined range:
+Standard JSON-RPC error codes keep their usual meanings: `-32700` parse error,
+`-32600` invalid request, `-32601` method not found, `-32602` invalid params,
+and `-32603` internal error. Reginald defines the following codes in the
+implementation-defined range:
 
-| code     | name              | meaning                                                                  |
-| -------- | ----------------- | ------------------------------------------------------------------------ |
-| `-32000` | failed            | The plugin tried and could not do it. The core stops the dependents.     |
-| `-32001` | unsupported       | This system cannot do it (wrong OS, missing tool). The core MAY skip it. |
-| `-32002` | permission_denied | The plugin lacks the privileges to do it.                                |
-| `-32003` | incompatible      | The plugin speaks none of the offered protocol versions.                 |
-| `-32004` | invalid_resource  | The resource's `params` are invalid. This is a user configuration error. |
+| Code     | Name              | Meaning                                                                                  |
+| -------- | ----------------- | ---------------------------------------------------------------------------------------- |
+| `-32000` | failed            | The operation failed. Reginald skips dependent resources.                                |
+| `-32001` | unsupported       | This system cannot perform the operation (wrong OS, missing tool). Reginald MAY skip it. |
+| `-32002` | permission_denied | The plugin lacks the required privileges.                                                |
+| `-32003` | incompatible      | The plugin supports none of the offered protocol versions.                               |
+| `-32004` | invalid_resource  | The resource's `params` are invalid (a user configuration error).                        |
 
-`-32602` is only for a malformed request, meaning a bug in the core. Problems in
-the user's resource `params` are always `-32004`.
+Reserve `-32602` for malformed protocol requests, which indicate a bug in
+Reginald. Problems in user-provided resource `params` always use `-32004`.
 
 ## Lifecycle
 
-1. The core starts the plugin when the first resource that needs it is reached.
-   Before that, it resolves every capability in the manifest's `requires`. A
-   capability that comes from a resource is known once that resource has been
-   applied, or in a run that only plans, once its `plan` reported the location
-   (see [runtimes](config.md#runtimes)). The command comes from the manifest,
-   and the working directory is the plugin directory.
-2. The core sends `handshake`. The plugin responds.
-3. The core sends any number of `plan` and `apply` requests.
-4. The core sends `shutdown`. The plugin responds with `null` and exits with
-   status 0. If it does not exit within a grace period chosen by the core, the
-   core kills it. If the plugin exits at any other time, the core treats the
+1. Reginald starts a plugin lazily when execution reaches the first resource
+   that needs it. Before launching it, Reginald resolves every capability in the
+   manifest's `requires`. A capability provided by another resource becomes
+   known once that resource has been applied (or, during a plan-only run, once
+   its `plan` reports the location; see [runtimes](config.md#runtimes)). The
+   plugin is launched using `command` from its manifest with its plugin
+   directory as the working directory.
+2. Reginald sends `handshake` and waits for the plugin's response.
+3. Reginald sends any number of `plan` and `apply` requests.
+4. Reginald sends `shutdown`. The plugin responds with `null` and exits with
+   status 0. If it does not exit within Reginald's grace period, Reginald kills
+   it. If a plugin exits unexpectedly at any other point, Reginald treats any
    outstanding request as failed.
 
 ## Methods
 
 ### Handshake
 
-Request `handshake`, core to plugin. Always the first message.
+Request `handshake`, Reginald to plugin. Always the first message sent.
 
 Params:
 
-| field       | type               | meaning                                                                                                                                                 |
-| ----------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `protocols` | unsigned integer[] | Protocol versions the core can speak. In this version, `[0]`.                                                                                           |
-| `core`      | string             | The core's version.                                                                                                                                     |
-| `system`    | object             | `os` (`linux`, `macos` or `windows`), `arch` (`aarch64` or `x86_64`) and `elevated` (boolean, true when running with administrator or root privileges). |
-| `base_dir`  | string             | Absolute path of the current run's base directory, i.e. working directory.                                                                              |
-| `runtimes`  | object             | The resolved capabilities: each name in the manifest's `requires`, mapped to the absolute path of an executable. `{}` if it has none.                   |
+| Field       | Type               | Meaning                                                                                                                                                   |
+| ----------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocols` | unsigned integer[] | Protocol versions Reginald supports. For this version, `[0]`.                                                                                             |
+| `reginald`  | string             | Reginald's version string.                                                                                                                                |
+| `system`    | object             | `os` (`linux`, `macos`, or `windows`), `arch` (`aarch64` or `x86_64`), and `elevated` (boolean, true when running with root or administrator privileges). |
+| `base_dir`  | string             | Absolute path to the current run's working directory.                                                                                                     |
+| `runtimes`  | object             | Resolved capabilities: each name in the manifest's `requires`, mapped to an executable's absolute path (`{}` if none).                                    |
 
 Result:
 
-| field       | type             | meaning                                                         |
-| ----------- | ---------------- | --------------------------------------------------------------- |
-| `protocol`  | unsigned integer | The version the plugin will speak, taken from `protocols`.      |
-| `name`      | string           | The plugin name. MUST match the manifest.                       |
-| `version`   | string           | The plugin version.                                             |
-| `resources` | string[]         | The resource types the plugin handles. MUST match the manifest. |
+| Field       | Type             | Meaning                                                        |
+| ----------- | ---------------- | -------------------------------------------------------------- |
+| `protocol`  | unsigned integer | Protocol version chosen by the plugin from `protocols`.        |
+| `name`      | string           | Plugin name. MUST match the manifest.                          |
+| `version`   | string           | Plugin version.                                                |
+| `resources` | string[]         | Resource types handled by the plugin. MUST match the manifest. |
 
-If the plugin speaks none of the offered versions, it responds with error
-`-32003` (incompatible). If `name` or `resources` do not match the manifest, the
-core refuses to use the plugin. Resource types are written without the plugin
-prefix (`link`, not `file.link`), both here and in the manifest. `resources` is
-compared as a set, so the order does not matter.
+If the plugin does not support any of the offered versions, it responds with
+error `-32003` (`incompatible`). If `name` or `resources` do not match the
+manifest, Reginald refuses to use the plugin. Resource types omit the plugin
+prefix (`link`, not `file.link`) both here and in the manifest. `resources` is
+compared as a set, so ordering does not matter.
 
-`base_dir` and the paths in `runtimes` are JSON strings, so the core MUST fail
-with a clear error if a path is not valid UTF-8. It MUST NOT convert it lossily.
+Because `base_dir` and the paths in `runtimes` are encoded as JSON strings,
+Reginald MUST fail with a clear error if any path is not valid UTF-8 and MUST
+NOT convert it lossily.
 
-A plugin SHOULD use the paths in `runtimes` instead of looking the programs up
-from `PATH`, so that the user's configuration decides which programs are used.
+A plugin SHOULD use the paths provided in `runtimes` instead of looking up
+programs on `PATH`, so the user's configuration controls which executables are
+used.
 
 ### Plan
 
-Request `plan`, core to plugin. Read-only: it MUST NOT change the system. The
-plugin inspects the system and reports what `apply` would do.
+Request `plan`, Reginald to plugin. Read-only: it MUST NOT modify the system.
+The plugin inspects the current state and reports what `apply` would do.
 
 Params:
 
-| field      | type     | meaning                                                                                                              |
-| ---------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
-| `type`     | string   | One of the resource types from `handshake`, without the plugin prefix.                                               |
-| `name`     | string   | The name of this resource, unique in the configuration.                                                              |
-| `params`   | object   | The resource's desired state, see [resources](#resources). Values may be any JSON type except `null`.                |
-| `provides` | string[] | The capabilities this resource provides: those of its type in the manifest and those the user listed. Usually empty. |
+| Field      | Type     | Meaning                                                                                                            |
+| ---------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
+| `type`     | string   | One of the resource types reported in `handshake`, without the plugin prefix.                                      |
+| `name`     | string   | Resource name, unique within the configuration.                                                                    |
+| `params`   | object   | Desired resource state; see [resources](#resources). Values can be any JSON type except `null`.                    |
+| `provides` | string[] | Capabilities this resource provides (both those from its manifest type and any listed by the user). Usually empty. |
 
 Result:
 
-| field      | type     | meaning                                                                                      |
-| ---------- | -------- | -------------------------------------------------------------------------------------------- |
-| `changes`  | object[] | What `apply` would change. Empty when the resource is satisfied.                             |
-| `provides` | object   | The capabilities from `provides` whose location is known, mapped to their executable's path. |
+| Field      | Type     | Meaning                                                                                |
+| ---------- | -------- | -------------------------------------------------------------------------------------- |
+| `changes`  | object[] | Changes that `apply` would make. Empty if the resource is already satisfied.           |
+| `provides` | object   | Capabilities from the request whose executable paths are known, mapped to those paths. |
 
-Each change is an object with `op` (`"create"`, `"update"` or `"remove"`) and
-`summary` (a one-line description for humans). The core displays an unknown `op`
-as given and counts it as a change.
+Each entry in `changes` is an object with `op` (`"create"`, `"update"`, or
+`"remove"`) and `summary` (a single-line human-readable description). If `op` is
+an unrecognized value, Reginald displays it as-is and counts the entry as
+changed.
 
-`provides` MAY be omitted when the params have no `provides`. When `changes` is
-empty, `provides` MUST map every capability in the params' `provides` to the
-absolute path of an executable. When there are changes, the plugin SHOULD
-include the capabilities whose location is already known and will not change,
-and MUST leave out the rest, since it cannot know where `apply` will put them.
-The core reports the resources that need a missing capability as unknown until
-apply.
+`provides` MAY be omitted from the result when the request's `provides` list is
+empty. When `changes` is empty, `provides` MUST map every requested capability
+to the absolute path of an executable. When changes are pending, the plugin
+SHOULD include any capabilities whose paths are already known and will not
+change and MUST omit the rest rather than guessing where `apply` will place
+them. Any downstream resources requiring an omitted capability are reported as
+unknown until `apply`.
 
-For example, planning a Python installation that is already in place:
+For example, planning a Python installation that is already present:
 
 ```text
 -> {"jsonrpc":"2.0","id":2,"method":"plan","params":{"type":"install","name":"python","params":{"version":"3.13"},"provides":["python"]}}
 <- {"jsonrpc":"2.0","id":2,"result":{"changes":[],"provides":{"python":"/home/me/.local/share/reginald-python/3.13/bin/python3"}}}
 ```
 
-A resource can depend on others that have not been applied yet, so `plan` may
-see a system that is not ready for it. If a dependency has pending or unknown
-changes and `plan` fails, or if the plugin cannot be started because its runtime
-is provided by a resource that has not been applied yet, the core reports the
-resource as unknown until apply instead of failed. Error `-32004`
-(invalid_resource) is always reported as an error, because applying the
-dependencies does not fix it.
+Because a resource can depend on others that have not been applied yet, `plan`
+may inspect a system that is not ready for it. If `plan` fails while a
+dependency has pending or unknown changes or if the plugin cannot start because
+its runtime comes from an unapplied resource, Reginald reports the resource as
+unknown until `apply` rather than failed. Error `-32004` (`invalid_resource`) is
+always surfaced immediately, since applying dependencies will not fix bad
+configuration.
 
 ### Apply
 
-Request `apply`, core to plugin. Same params as `plan`. The plugin makes the
-system match the desired state.
+Request `apply`, Reginald to plugin. Uses the same params as `plan`. The plugin
+brings the system into the desired state.
 
-Result: the same fields as for `plan`. `changes` lists the changes that were
-actually made, and is empty when nothing needed to be done. `provides` MUST map
-every capability in the params' `provides` to the absolute path of an
-executable, whether or not anything changed. If it cannot, the plugin responds
-with an error instead: `-32004` (invalid_resource) if the resource does not
-provide the capability at all, `-32000` (failed) otherwise. The core treats a
-missing or relative path as a failed `apply`.
+Result uses the same schema as `plan`. `changes` lists the changes actually
+performed, and is empty if nothing needed to be done. `provides` MUST map every
+capability listed in the request to the absolute path of an executable, whether
+or not anything changed. If it cannot, the plugin returns an error instead:
+`-32004` (`invalid_resource`) if the resource does not provide that capability
+at all or `-32000` (`failed`) otherwise. Reginald treats a missing or relative
+path as a failed `apply`.
 
 `apply` MUST be idempotent:
 
-- `apply` MUST check the current state itself. It MUST NOT assume an earlier
-  `plan` is still accurate, and the core MAY call it without one.
-- When the resource is already satisfied, `apply` MUST NOT modify the system and
-  MUST return empty `changes`.
-- After a successful `apply`, a `plan` with the same params MUST return empty
-  `changes`.
-- If `apply` fails halfway, the plugin SHOULD leave the system in a state from
-  which running `apply` again converges. If it made changes before failing, the
-  error's `data` SHOULD be `{"changes": [...]}`, listing them in the same form
-  as the result.
+- `apply` MUST inspect the current state itself. It MUST NOT assume an earlier
+  `plan` is still valid, and Reginald MAY invoke `apply` without calling `plan`
+  first.
+- When the resource already matches the desired state, `apply` MUST NOT touch
+  the system and MUST return an empty `changes` list.
+- After a successful `apply`, calling `plan` with the same params MUST return an
+  empty `changes` list.
+- If `apply` fails partway through, the plugin SHOULD leave the system in a
+  state where running `apply` again can converge. If partial changes were made
+  before failing, the error's `data` SHOULD be `{"changes": [...]}` using the
+  same format as the result.
 
 ### Shutdown
 
-Request `shutdown`, core to plugin. No params. The plugin responds with `null`,
-then exits with status 0.
+Request `shutdown`, Reginald to plugin. Takes no params. The plugin replies with
+`null` and exits with status 0.
 
 ### Log
 
-Notification `log`, plugin to core. The core treats an unknown `level` as
-`info`.
+Notification `log`, plugin to Reginald. Reginald treats any unrecognized `level`
+as `info`.
 
-| field     | type   | meaning                                              |
-| --------- | ------ | ---------------------------------------------------- |
-| `level`   | string | `error`, `warn`, `info`, `debug` or `trace`.         |
-| `message` | string | The message. The core prints it with its own logger. |
+| Field     | Type   | Meaning                                               |
+| --------- | ------ | ----------------------------------------------------- |
+| `level`   | string | `error`, `warn`, `info`, `debug`, or `trace`.         |
+| `message` | string | Log message, forwarded through Reginald's own logger. |
 
 ## Resources
 
-The core expands variables in resource `params` (see [values](#values)) and does
-not interpret them otherwise. The plugin validates them. Unlike protocol
-messages, unknown keys in resource `params` SHOULD be rejected, because they are
-usually typos in the user's configuration. A plugin responds to invalid `params`
-with error `-32004` and a `message` that names the offending field. It MUST NOT
-silently coerce a value to another type.
+Reginald expands environment variables in resource `params` (see
+[values](#values)) and otherwise passes them through untouched for the plugin to
+validate. Unlike protocol messages, unknown keys in resource `params` SHOULD be
+rejected. When `params` are invalid, the plugin responds with error `-32004` and
+a `message` naming the offending field. It MUST NOT silently coerce a value to
+another type.
 
 ### Values
 
-The user writes `params` in TOML and the core converts them to JSON:
+Resource `params` are written in TOML and converted to JSON by Reginald:
 
-- Strings, integers, floats, booleans, arrays and tables become the
-  corresponding JSON values.
-- JSON has no dates, times or non-finite floats (`inf`, `nan`). The core rejects
-  them with an error before starting the plugin.
-- Integers are signed 64-bit, written without a fraction or an exponent. A
-  plugin MUST NOT round an integer its JSON parser cannot represent exactly. It
-  MUST reject it as invalid instead.
-- The core expands environment variables in all string values, including those
-  in nested arrays and tables, but not in keys. The syntax is in
-  [variable expansion](config.md#variable-expansion). The core does not expand
-  `~`, as it does not know which strings are paths.
+- Strings, integers, floats, booleans, arrays, and tables map to their
+  corresponding JSON types.
+- Because JSON has no dates, times, or non-finite floats (`inf`, `nan`),
+  Reginald rejects them with an error before starting the plugin.
+- Integers are signed 64-bit values serialized without fractional parts or
+  exponents. A plugin MUST NOT round an integer its JSON parser cannot represent
+  exactly; it MUST reject it as invalid instead.
+- Reginald expands environment variables in every string value, including
+  strings nested in arrays and tables, but never in keys (see
+  [variable expansion](config.md#variable-expansion)). It does not expand `~`,
+  since it does not know which strings represent paths.
 
 ### Paths
 
-- A plugin MUST expand `~` to the user's home directory at the start of a path,
-  when it is the whole path or is followed by a path separator. This comes
-  before resolving relative paths.
-- A plugin MUST resolve relative filesystem paths in `params` against
-  `base_dir`, and MUST NOT rely on its working directory for this.
-- This applies only to fields that mean a path on this system, and only where
-  that is what the path is relative to. A relative symlink target, for example,
-  is meaningful as written and resolves from the link's directory.
-- A child process that receives user-supplied relative paths SHOULD be started
-  with `base_dir` as its working directory.
+- A plugin MUST expand a leading `~` to the user's home directory when it is the
+  entire path or is followed by a path separator before resolving relative
+  paths.
+- A plugin MUST resolve relative filesystem paths in `params` against `base_dir`
+  and MUST NOT rely on its own working directory. This applies only to fields
+  representing local filesystem paths that are meant to be resolved against the
+  run's base directory. A relative symlink target, for instance, is meaningful
+  as written and resolves relative to the link's directory.
+- A child process receiving user-supplied relative paths SHOULD be started with
+  `base_dir` as its working directory.
 - On Windows, a plugin SHOULD reject the half-relative forms `C:foo` and `\foo`.
-
-## Not in version 0
-
-These are left out on purpose, to keep the first version small. Later versions
-may add them.
-
-- Cancelling a request.
-- Requests from the plugin to the core.
-- Several processes of one plugin.
-- Removing resources that were deleted from the configuration. The core keeps no
-  state between runs, so it does not know about them.
-- Capabilities that depend on `params` without the user listing them in
-  `provides`. This would need a request that asks the plugin what a resource
-  provides before anything is planned.
-- Capabilities other than executables, such as libraries or directories.
 
 ## Example session
 
 ```text
--> {"jsonrpc":"2.0","id":1,"method":"handshake","params":{"protocols":[0],"core":"0.1.0","system":{"os":"linux","arch":"x86_64","elevated":false},"base_dir":"/home/me/dots","runtimes":{}}}
+-> {"jsonrpc":"2.0","id":1,"method":"handshake","params":{"protocols":[0],"reginald":"0.1.0","system":{"os":"linux","arch":"x86_64","elevated":false},"base_dir":"/home/me/dots","runtimes":{}}}
 <- {"jsonrpc":"2.0","id":1,"result":{"protocol":0,"name":"file","version":"0.1.0","resources":["link"]}}
 -> {"jsonrpc":"2.0","id":2,"method":"plan","params":{"type":"link","name":"nvim-config","params":{"symbolic":true,"force":true,"source":"~/.dotfiles/nvim","target":"~/.config/nvim"},"provides":[]}}
 <- {"jsonrpc":"2.0","id":2,"result":{"changes":[{"op":"create","summary":"symbolic link /home/me/.config/nvim -> /home/me/.dotfiles/nvim"}]}}

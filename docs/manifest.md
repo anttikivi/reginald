@@ -2,28 +2,26 @@
 
 Version 0 of the manifest format is unstable and may change without notice.
 
-The key words MUST, MUST NOT, SHOULD and MAY are used as described in
+The key words MUST, MUST NOT, SHOULD, and MAY are used as described in
 [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
 
 ## Overview
 
-Every plugin has a manifest, a [TOML](https://toml.io) file named `plugin.toml`
-in the plugin directory. It tells the core what the plugin is, which resource
-types it handles, and how to start it. The core reads the manifests of all
-enabled plugins before it starts any of them, so it can check the configuration
-and order the resources without running plugin code.
+Every plugin MUST have a manifest file. It MUST be a [TOML](https://toml.io)
+file named `plugin.toml` inside the plugin directory, telling Reginald what the
+plugin is, which resource types it handles, and how to start it.
 
-How the core and a running plugin talk to each other is specified in
-[`protocol.md`](protocol.md). How the user configures plugins and resources is
-specified in [`config.md`](config.md).
+The wire protocol between Reginald and a running plugin is specified in
+[`protocol.md`](protocol.md). User configuration for plugins and resources is
+documented in [`config.md`](config.md).
 
 ## Plugin directory
 
-A plugin is a directory that contains `plugin.toml` and whatever the plugin
-needs at run time: an executable, scripts, or data files. The core finds the
-directory as described in [plugins](config.md#plugins): either the `path` the
-user gave, or the first subdirectory matching the plugin's name in the first
-directory of the plugin path where `<name>/plugin.toml` exists.
+A plugin lives in a directory containing `plugin.toml` alongside whatever else
+it needs to run, such as an executable, scripts, or data files. Reginald locates
+the plugin either at the explicit `path` given in the configuration or by
+searching the plugin path in order for the first `<name>/plugin.toml` (see
+[plugins](config.md#plugins)).
 
 ```text
 ~/.local/share/reginald/plugins/
@@ -37,153 +35,156 @@ directory of the plugin path where `<name>/plugin.toml` exists.
         └── ...
 ```
 
-The plugin directory is the working directory of the plugin process. A plugin
-MUST NOT write to its own directory, since it may be shared by several users or
-be read-only.
+Reginald starts each plugin with its plugin directory as the working directory.
+A plugin MUST NOT write to its own directory, since it may be read-only or
+shared across users.
 
 ## Format
 
-The manifest is a TOML document. Unknown keys are an error. New keys are added
-in new manifest versions.
+The manifest is a TOML document. Unknown keys are rejected; new keys are only
+introduced in new manifest versions.
 
-| key           | type               | required | meaning                                                           |
-| ------------- | ------------------ | -------- | ----------------------------------------------------------------- |
-| `manifest`    | integer            | yes      | The manifest format version. This document specifies version `0`. |
-| `name`        | string             | yes      | The plugin name.                                                  |
-| `version`     | string             | yes      | The plugin version.                                               |
-| `description` | string             | no       | A short description, shown by `reginald list`.                    |
-| `protocols`   | integer[]          | yes      | The protocol versions the plugin can speak.                       |
-| `os`          | string or string[] | no       | The operating systems the plugin supports. Default: all of them.  |
-| `requires`    | string[]           | no       | The capabilities the plugin needs. Default: none.                 |
-| `command`     | string[]           | yes      | How to start the plugin.                                          |
-| `resources`   | table              | no       | The resource types the plugin handles. Default: none.             |
+| Key           | Type               | Required | Meaning                                                       |
+| ------------- | ------------------ | -------- | ------------------------------------------------------------- |
+| `manifest`    | integer            | yes      | Manifest format version. This document specifies version `0`. |
+| `name`        | string             | yes      | Plugin name.                                                  |
+| `version`     | string             | yes      | Plugin version.                                               |
+| `description` | string             | no       | Short description shown by `reginald list`.                   |
+| `protocols`   | integer[]          | yes      | Protocol versions the plugin supports.                        |
+| `os`          | string or string[] | no       | Operating systems the plugin supports. Default: all.          |
+| `requires`    | string[]           | no       | Capabilities the plugin needs. Default: none.                 |
+| `command`     | string[]           | yes      | Command used to launch the plugin.                            |
+| `resources`   | table              | no       | Resource types the plugin provides. Default: none.            |
 
 ### `manifest`
 
-The core reads `manifest` before anything else, and rejects a manifest with a
-version it does not know. Every other key is interpreted according to this
+Reginald checks `manifest` before anything else and rejects any version it does
+not recognize. Every other key in the file is interpreted according to this
 version.
 
 ### `name`
 
-ASCII letters, digits, `-` and `_`, not empty. It MUST match the key of the
-plugin in the user's configuration, and the plugin MUST report the same name in
-the [handshake](protocol.md#handshake). The name is also the prefix of the
-plugin's resource types in the configuration, as in `file.link`.
+A non-empty string containing only ASCII letters, digits, `-`, and `_`. It MUST
+match the plugin's key in the user's configuration, and the plugin MUST report
+the same name during the [handshake](protocol.md#handshake). This name also
+serves as the prefix for the plugin's resource types in configuration, as in
+`file.link`.
 
-A plugin found through the plugin path is in a directory with the plugin's name.
-With an explicit `path`, the directory can have any name.
+When a plugin is discovered through the plugin path, its directory name MUST
+match its plugin name. When loaded via an explicit `path`, the directory can
+have any name.
 
 ### `version`
 
 The plugin's own version. It SHOULD follow
-[Semantic Versioning](https://semver.org). The core shows it to the user and
-does not currently compare it.
+[Semantic Versioning](https://semver.org). Reginald displays it to the user and
+does not yet compare versions.
 
 ### `protocols`
 
-The [protocol](protocol.md) versions the plugin can speak. The core refuses to
-load a plugin whose `protocols` does not contain a version the core speaks. This
-is checked again in the handshake, where the plugin chooses the version.
+The [protocol](protocol.md) versions the plugin supports. Reginald refuses to
+load a plugin unless `protocols` includes at least one version it speaks. This
+is checked again during the handshake when the plugin selects the version to
+use.
 
 ### `os`
 
-The operating systems the plugin can run on: `linux`, `macos` or `windows`, or a
-list of them. Enabling the plugin on any other host is an error, reported before
-anything runs. Users limit the plugin and its resources to the right hosts with
-`when`, see [host conditions](config.md#host-conditions).
+The operating systems the plugin runs on: `linux`, `macos`, or `windows`, given
+as a single string or a list. Enabling the plugin on any other OS fails before
+anything runs. The user can restrict a plugin and its resources to matching
+hosts with `when` (see [host conditions](config.md#host-conditions)).
 
 ### `requires`
 
 The [capabilities](config.md#runtimes) the plugin needs, such as the interpreter
-it runs on or programs it calls while it works. Names use ASCII letters, digits,
-`-` and `_`.
+it runs under or external programs it invokes. Capability names use ASCII
+letters, digits, `-`, and `_`.
 
 A capability MUST NOT be listed more than once.
 
-Before it starts the plugin, the core resolves each capability to the absolute
-path of an executable, using the user's bindings or the resource that provides
-it. The plugin receives the paths in the [handshake](protocol.md#handshake) as
-`runtimes`. A plugin SHOULD use these paths instead of looking programs up from
-`PATH`, so that the configuration decides which programs are used.
+Before starting the plugin, Reginald resolves each required capability to the
+absolute path of an executable, using either the user's runtime bindings or the
+resource that provides it. Those paths are passed to the plugin as `runtimes` in
+the [handshake](protocol.md#handshake). A plugin SHOULD use these paths rather
+than searching `PATH` so the configuration controls which executables are used.
 
 ### `command`
 
-The program to run and its arguments. It MUST NOT be empty. The first element is
-the program, in one of three forms:
+The executable to run and its arguments. It MUST NOT be empty. The first element
+specifies the program and takes one of three forms:
 
-| form          | example          | meaning                                                                       |
+| Form          | Example          | Meaning                                                                       |
 | ------------- | ---------------- | ----------------------------------------------------------------------------- |
-| `./<path>`    | `"./file"`       | A file in the plugin directory. The path MUST NOT leave the plugin directory. |
-| `{<name>}`    | `"{python}"`     | The executable resolved for a capability. `<name>` MUST be in `requires`.     |
-| absolute path | `"/usr/bin/env"` | A program elsewhere on the system. Discouraged, see below.                    |
+| `./<path>`    | `"./file"`       | A file inside the plugin directory. The path MUST NOT leave that directory.   |
+| `{<name>}`    | `"{python}"`     | The resolved executable for a capability. `<name>` MUST appear in `requires`. |
+| absolute path | `"/usr/bin/env"` | A program elsewhere on the system. Discouraged; see below.                    |
 
-Anything else, such as a bare program name, is an error. A `./<path>` program
-MUST NOT end in `/` or `/.`, and it MUST NOT leave the plugin directory, neither
-with `..` nor through a symbolic link that points outside of it.
+Any other form, such as a bare executable name, is an error. A `./<path>`
+program MUST NOT end in `/`, `/.`, or `/..`, and it MUST NOT escape the plugin
+directory, whether through `..` components or a symbolic link pointing outside
+it.
 
-On Windows, the core adds `.exe` to a `./<path>` program unless it already ends
-in `.exe`, `.com`, `.bat`, or `.cmd`, so the same manifest works on every
-operating system. The core adds `.exe` to the whole name, so `./tool-1.2`
-becomes `./tool-1.2.exe`.
+On Windows, unless a `./<path>` program already ends in `.exe`, Reginald runs
+`<path>.exe` if that file exists and falls back to the path as written. This
+lets `"./file"` run `file.exe` on Windows and `file` everywhere else so one
+manifest works across operating systems. `.exe` is appended to the full name,
+meaning `./tool-1.2` looks for `tool-1.2.exe`. Both the path as written and
+`<path>.exe` MUST stay inside the plugin directory.
 
-The rest of the elements are passed to the program as arguments as they are.
-They are not expanded, and the core does not run them through a shell. Since the
-plugin runs in its own directory, a relative argument such as `main.py` refers
-to a file in the plugin directory.
+The remaining elements are passed directly as arguments, with no variable
+expansion and no shell interpretation. Because the plugin starts with its own
+directory as the working directory, a relative argument like `main.py` refers to
+a file inside the plugin directory.
 
-An absolute path ties the plugin to how one machine is set up, which goes
-against the idea that the configuration decides what is installed. Plugins
-SHOULD use `./<path>` or a capability instead.
+Hardcoding an absolute path ties a plugin to a specific machine's layout,
+working against the goal of letting the configuration decide what is installed.
+Plugins SHOULD use `./<path>` or a capability instead.
 
 ### `resources`
 
-The resource types the plugin handles as a table keyed by the type name. Type
-names use ASCII letters, digits, `-` and `_`, and are written without the plugin
-prefix: the type `link` of the plugin `file` is `file.link` in the
-configuration. The plugin MUST report the same set of types in the
-[handshake](protocol.md#handshake).
+A table of resource types handled by the plugin, keyed by type name. Type names
+use ASCII letters, digits, `-`, and `_`, and omit the plugin prefix: the `link`
+type in the `file` plugin becomes `file.link` in user configuration. The plugin
+MUST report the same set of types in the [handshake](protocol.md#handshake).
 
-Each type is a table with these keys:
+Each type is a table with the following keys:
 
-| key           | type     | default | meaning                                                     |
-| ------------- | -------- | ------- | ----------------------------------------------------------- |
-| `description` | string   |         | A short description of the type, shown to the user.         |
-| `provides`    | string[] | `[]`    | The capabilities that every resource of this type provides. |
+| Key           | Type     | Default | Meaning                                               |
+| ------------- | -------- | ------- | ----------------------------------------------------- |
+| `description` | string   |         | Short description of the type, shown to the user.     |
+| `provides`    | string[] | `[]`    | Capabilities provided by every resource of this type. |
 
-`provides` is for types that always install the same thing, like an `install`
-type in a `python` plugin that installs Python. Types that can install many
-different things leave it empty, and the user lists the capabilities in their
-config's resource's own [`provides`](config.md#provides). Either way, when a
-resource provides a capability, the plugin MUST report the location of its
-executable in the results of `plan` and `apply`, see [plan](protocol.md#plan).
+Use `provides` for types that always install the same thing, like an `install`
+resource type in a `python` plugin that always provides `python`. Generic
+resource types that can install many different things leave `provides` empty so
+users can declare capabilities on the resource itself (see
+[`provides`](config.md#provides)). Either way, whenever a resource provides a
+capability, the plugin MUST report the executable's path in its `plan` and
+`apply` results (see [plan](protocol.md#plan)).
 
-A plugin that provides a capability MUST NOT require the same capability. Each
-capability MUST be provided by at most one resource type, and listed at most
-once in its `provides`.
+A plugin that provides a capability MUST NOT require that same capability. Each
+capability MUST be provided by at most one resource type and MUST appear at most
+once in a type's `provides` list.
 
 ## Checks
 
-When it loads a manifest, the core checks that:
+When loading a manifest, Reginald verifies that:
 
-- The file is valid TOML, has no unknown keys, and `manifest` is a version the
-  core knows.
-- `name` is valid and matches the key in the configuration.
-- `protocols` contains a version the core speaks.
-- `command` is not empty, and its first element has one of the allowed forms. A
-  `./<path>` program stays inside the plugin directory, also after following the
-  symbolic links that exist when the manifest is loaded, and a capability is
-  listed in `requires`.
-- Names in `requires`, `resources`, and `provides` are valid, no capability is
-  listed twice in `requires` or provided by more than one resource type, and no
+- The file is valid TOML with no unknown keys, and `manifest` is a supported
+  version.
+- `name` is valid and matches the plugin's key in the configuration.
+- `protocols` includes at least one version Reginald speaks.
+- `command` is non-empty and its first element uses one of the allowed forms.
+  Any `./<path>` program stays within the plugin directory (including after
+  following symbolic links that exist at load time), and any `{<name>}`
+  capability is listed in `requires`.
+- Names in `requires`, `resources`, and `provides` are valid; no capability is
+  listed twice in `requires` or provided by more than one resource type; and no
   capability is both required and provided.
-
-Any failure is an error that names the manifest file. Whether the executable
-exists is checked when the plugin is started.
 
 ## Examples
 
-A compiled plugin. The `file` executable is next to the manifest:
+A compiled plugin where the `file` executable sits next to the manifest:
 
 ```toml
 manifest = 0
@@ -200,8 +201,8 @@ description = "A symbolic or hard link"
 description = "A directory"
 ```
 
-A plugin written in Python. Its users get Python from whichever resource
-provides it, without knowing that the plugin needs it:
+A plugin written in Python. Users get Python from whichever resource provides
+it, without needing to know what language the plugin uses:
 
 ```toml
 manifest = 0
@@ -215,8 +216,8 @@ command = ["{python}", "main.py"]
 description = "A scheduled backup job"
 ```
 
-A plugin that installs Python, so that other plugins can run on it. It cannot
-require Python itself, so it is a compiled program:
+A plugin that installs Python for other plugins to run on. Because it cannot
+require Python itself, it ships as a compiled binary:
 
 ```toml
 manifest = 0
@@ -235,7 +236,7 @@ provides = ["python"]
 
 `cargo xtask plugins` builds the plugins in this repository and installs each
 into its own directory under `plugins` in Cargo's target directory (usually
-`target/plugins`), or under `--out-dir`. `--release` builds them in release
-mode. For a plugin with a `Cargo.toml`, it installs the manifest and the binary
-that `command` names, which therefore has to have the form `./<name>`. Any other
-plugin directory is copied as it is.
+`target/plugins`) or into `--out-dir` if given. Pass `--release` for release
+builds. For Rust plugins (those with a `Cargo.toml`), it installs the manifest
+and the binary named in `command`, which must therefore use the `./<name>` form.
+Any other plugin directory is copied as-is.

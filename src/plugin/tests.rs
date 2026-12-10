@@ -50,72 +50,53 @@ fn program_resolves_absolute_capability_and_local_commands() {
     };
 
     assert_eq!(
-        Program::new(&[abs.to_owned()], &requires, dir, Os::Linux),
+        Program::new(&[abs.to_owned()], &requires, dir),
         Ok(Program::Absolute(PathBuf::from(abs)))
     );
     assert_eq!(
         Program::new(
             &["{python}".to_owned(), "main.py".to_owned()],
             &requires,
-            dir,
-            Os::Linux
+            dir
         ),
         Ok(Program::Capability("python".to_owned()))
     );
     assert_eq!(
-        Program::new(&["./run".to_owned()], &requires, dir, Os::Linux),
+        Program::new(&["./run".to_owned()], &requires, dir),
         Ok(Program::Local(dir.join("run")))
     );
     assert_eq!(
-        Program::new(&["./bin/./run".to_owned()], &requires, dir, Os::Linux),
+        Program::new(&["./bin/./run".to_owned()], &requires, dir),
         Ok(Program::Local(dir.join("bin").join("run")))
     );
     assert_eq!(
-        Program::new(&["./a/../run".to_owned()], &requires, dir, Os::Linux),
+        Program::new(&["./a/../run".to_owned()], &requires, dir),
         Ok(Program::Local(dir.join("run")))
+    );
+    assert_eq!(
+        Program::new(&["./run".to_owned()], &requires, Path::new("")),
+        Ok(Program::Local(Path::new(".").join("run")))
     );
 }
 
 #[test]
-fn program_appends_exe_extension_on_windows_for_local_commands() {
+fn windows_exe_candidate_follows_command() {
     let dir = Path::new("plugins/file");
 
     assert_eq!(
-        Program::new(&["./file".to_owned()], &[], dir, Os::Windows),
-        Ok(Program::Local(dir.join("file.exe")))
+        windows_exe_candidate(&dir.join("file")),
+        Some(dir.join("file.exe"))
     );
     assert_eq!(
-        Program::new(&["./bin/file".to_owned()], &[], dir, Os::Windows),
-        Ok(Program::Local(dir.join("bin").join("file.exe")))
+        windows_exe_candidate(&dir.join("tool-1.2")),
+        Some(dir.join("tool-1.2.exe"))
     );
     assert_eq!(
-        Program::new(&["./my.dir/file".to_owned()], &[], dir, Os::Windows),
-        Ok(Program::Local(dir.join("my.dir").join("file.exe")))
+        windows_exe_candidate(&dir.join("file.cmd")),
+        Some(dir.join("file.cmd.exe"))
     );
-    assert_eq!(
-        Program::new(&["./file.exe".to_owned()], &[], dir, Os::Windows),
-        Ok(Program::Local(dir.join("file.exe")))
-    );
-    assert_eq!(
-        Program::new(&["./file.cmd".to_owned()], &[], dir, Os::Windows),
-        Ok(Program::Local(dir.join("file.cmd")))
-    );
-    assert_eq!(
-        Program::new(&["./file.CMD".to_owned()], &[], dir, Os::Windows),
-        Ok(Program::Local(dir.join("file.CMD")))
-    );
-    assert_eq!(
-        Program::new(&["./reginald-1.2".to_owned()], &[], dir, Os::Windows),
-        Ok(Program::Local(dir.join("reginald-1.2.exe")))
-    );
-    assert_eq!(
-        Program::new(&["./file.py".to_owned()], &[], dir, Os::Windows),
-        Ok(Program::Local(dir.join("file.py.exe")))
-    );
-    assert_eq!(
-        Program::new(&["./file".to_owned()], &[], dir, Os::Macos),
-        Ok(Program::Local(dir.join("file")))
-    );
+    assert_eq!(windows_exe_candidate(&dir.join("file.exe")), None);
+    assert_eq!(windows_exe_candidate(&dir.join("file.EXE")), None);
 }
 
 #[test]
@@ -123,7 +104,7 @@ fn program_rejects_empty_and_invalid_commands() {
     let dir = Path::new("plugins/file");
     let requires = ["ruby".to_owned()];
     assert_eq!(
-        Program::new(&[], &requires, dir, Os::Linux),
+        Program::new(&[], &requires, dir),
         Err("no command".to_owned())
     );
 
@@ -144,13 +125,14 @@ fn program_rejects_empty_and_invalid_commands() {
         "./../file/tool",
         "./a/../../tool",
         "./a/..",
+        "./a/b/..",
         "./tool/",
         "./tool/.",
         "./bin/./.",
         ".//etc/passwd",
     ] {
         assert!(
-            Program::new(&[bad.to_owned()], &requires, dir, Os::Linux).is_err(),
+            Program::new(&[bad.to_owned()], &requires, dir).is_err(),
             "{bad:?} should be rejected"
         );
     }
@@ -166,7 +148,7 @@ fn program_accepts_local_commands_inside_the_plugin_directory() {
     for cmd in ["./bin/tool", "./bin/missing", "./missing/tool"] {
         let rel = cmd.strip_prefix("./").unwrap();
         assert_eq!(
-            Program::new(&[cmd.to_owned()], &[], &plugin_dir, Os::Linux),
+            Program::new(&[cmd.to_owned()], &[], &plugin_dir),
             Ok(Program::Local(plugin_dir.join(rel))),
             "{cmd:?} should be accepted"
         );
@@ -199,13 +181,13 @@ fn program_rejects_local_commands_that_leave_the_plugin_directory_through_links(
         "./dangling",
     ] {
         assert!(
-            Program::new(&[bad.to_owned()], &[], &plugin_dir, Os::Linux).is_err(),
+            Program::new(&[bad.to_owned()], &[], &plugin_dir).is_err(),
             "{bad:?} should be rejected"
         );
     }
 
     assert_eq!(
-        Program::new(&["./alias".to_owned()], &[], &plugin_dir, Os::Linux),
+        Program::new(&["./alias".to_owned()], &[], &plugin_dir),
         Ok(Program::Local(plugin_dir.join("alias"))),
         "a link that stays in the plugin directory should be accepted"
     );
@@ -214,8 +196,37 @@ fn program_rejects_local_commands_that_leave_the_plugin_directory_through_links(
     let linked_dir = dir.path().join("linked");
     symlink(&plugin_dir, &linked_dir).unwrap();
     assert_eq!(
-        Program::new(&["./real".to_owned()], &[], &linked_dir, Os::Linux),
+        Program::new(&["./real".to_owned()], &[], &linked_dir),
         Ok(Program::Local(linked_dir.join("real")))
+    );
+
+    // On Windows, `Command` tries `<path>.exe` before `<path>`, so an escaping
+    // or dangling `.exe` link next to a valid file must fail the check too.
+    symlink(outside.join("tool"), plugin_dir.join("real.exe")).unwrap();
+    symlink(dir.path().join("nowhere"), plugin_dir.join("other.exe")).unwrap();
+    symlink(plugin_dir.join("real"), plugin_dir.join("alias.exe")).unwrap();
+
+    for bad in ["real", "other"] {
+        let exe = windows_exe_candidate(&plugin_dir.join(bad)).unwrap();
+        assert!(
+            check_inside(&exe, &plugin_dir).is_err(),
+            "{bad:?} .exe candidate should be rejected"
+        );
+    }
+    let ok_exe = windows_exe_candidate(&plugin_dir.join("alias")).unwrap();
+    assert!(
+        check_inside(&ok_exe, &plugin_dir).is_ok(),
+        "an in-directory .exe link should be accepted"
+    );
+
+    // Non-`NotFound` errors when resolving `plugin_dir` must not silently pass.
+    let loop_a = dir.path().join("loop_a");
+    let loop_b = dir.path().join("loop_b");
+    symlink(&loop_b, &loop_a).unwrap();
+    symlink(&loop_a, &loop_b).unwrap();
+    assert!(
+        Program::new(&["./real".to_owned()], &[], &loop_a).is_err(),
+        "a symlink loop for the plugin directory should be rejected"
     );
 }
 

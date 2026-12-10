@@ -9,7 +9,8 @@ pub use manifest::ProtocolVersion;
 
 use std::{
     collections::BTreeMap,
-    ffi::OsStr,
+    ffi::OsString,
+    io,
     path::{Component, Path, PathBuf},
     result,
 };
@@ -18,14 +19,7 @@ use error::Result;
 use manifest::MANIFEST_FILE_NAME;
 use manifest::Resource;
 
-use crate::{
-    config,
-    host::{Host, Os},
-};
-
-/// The extensions that Windows runs without help, matched without regard to
-/// case.
-const WINDOWS_EXECUTABLE_EXTENSIONS: [&str; 4] = ["exe", "com", "bat", "cmd"];
+use crate::{config, host::Host};
 
 #[derive(Debug)]
 pub struct Plugin {
@@ -58,11 +52,12 @@ impl Plugin {
             description: manifest.description().map(str::to_owned),
             name: manifest.name().to_owned(),
             path: path.to_path_buf(),
-            program: Program::new(manifest.command(), manifest.requires(), path, host.os())
-                .map_err(|e| Error::Manifest {
+            program: Program::new(manifest.command(), manifest.requires(), path).map_err(|e| {
+                Error::Manifest {
                     path: path.join(MANIFEST_FILE_NAME),
                     reason: e,
-                })?,
+                }
+            })?,
             requires: manifest.requires().to_owned(),
             resources: manifest.resources().to_owned(),
             version: manifest.version().to_owned(),
@@ -93,12 +88,7 @@ pub enum Program {
 }
 
 impl Program {
-    fn new(
-        command: &[String],
-        requires: &[String],
-        path: &Path,
-        os: Os,
-    ) -> result::Result<Self, String> {
+    fn new(command: &[String], requires: &[String], path: &Path) -> result::Result<Self, String> {
         let s = command.first().ok_or("no command")?;
 
         if Path::new(s).is_absolute() {
@@ -120,21 +110,22 @@ impl Program {
         }
 
         if let Some(rel) = s.strip_prefix("./") {
-            return Self::resolve_local(rel, path, os).map(Self::Local);
+            return Self::resolve_local(rel, path).map(Self::Local);
         }
 
         Err(format!("invalid command \"{s}\""))
     }
 
-    fn resolve_local(rel: &str, plugin_dir: &Path, os: Os) -> result::Result<PathBuf, String> {
+    fn resolve_local(rel: &str, plugin_dir: &Path) -> result::Result<PathBuf, String> {
         // `Path::components` drops a trailing `.`, so `./bin/.` would quietly
-        // turn into `./bin`. Reject it here like `./bin/`.
+        // turn into `./bin`, and a trailing `..` such as `./a/b/..` names a
+        // directory too. Reject them here like `./bin/`.
         let last = if cfg!(windows) {
             rel.rsplit(['/', '\\']).next()
         } else {
             rel.rsplit('/').next()
         };
-        if matches!(last, None | Some("" | ".")) {
+        if matches!(last, None | Some("" | "." | "..")) {
             return Err(format!("invalid command \"./{rel}\""));
         }
 
@@ -159,19 +150,30 @@ impl Program {
             return Err(format!("invalid command \"./{rel}\""));
         }
 
+        // An empty `plugin_dir` would yield a bare filename (searching `PATH`
+        // when run) and make `canonicalize` fail with `NotFound`, skipping the
+        // containment check. Treat it as `.` instead.
+        let plugin_dir = if plugin_dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            plugin_dir
+        };
+
         let mut full = plugin_dir.to_path_buf();
         for part in parts {
             full.push(part);
         }
 
-        if os == Os::Windows && !has_windows_executable_extension(&full) {
-            // Append instead of using `set_extension` so that a name with a
-            // dot, like `tool-1.2`, keeps its whole name.
-            let mut s = full.into_os_string();
-            s.push(".exe");
-            full = PathBuf::from(s);
+        // On Windows, `Command` runs `<path>.exe` if it exists and the path
+        // does not end in `.exe`, and otherwise the path as written. Either
+        // may be the program, so both must stay inside the plugin directory.
+        if cfg!(windows)
+            && let Some(exe) = windows_exe_candidate(&full)
+        {
+            check_inside(&exe, plugin_dir).map_err(|reason| {
+                format!("command \"./{rel}\" (\"{}\") {reason}", exe.display())
+            })?;
         }
-
         check_inside(&full, plugin_dir)
             .map_err(|reason| format!("command \"./{rel}\" {reason}"))?;
 
@@ -179,12 +181,22 @@ impl Program {
     }
 }
 
-fn has_windows_executable_extension(path: &Path) -> bool {
-    path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
-        WINDOWS_EXECUTABLE_EXTENSIONS
-            .iter()
-            .any(|e| ext.eq_ignore_ascii_case(e))
-    })
+/// Returns `<path>.exe` if `Command` on Windows would try it before `path`,
+/// that is when `path` does not already end in `.exe`, ignoring case.
+fn windows_exe_candidate(path: &Path) -> Option<PathBuf> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let suffix = bytes
+        .get(bytes.len().saturating_sub(4)..)
+        .unwrap_or_default();
+    if suffix.eq_ignore_ascii_case(b".exe") {
+        return None;
+    }
+
+    // Append instead of using `set_extension` so that a name with a dot keeps
+    // its whole name.
+    let mut s = OsString::from(path.as_os_str());
+    s.push(".exe");
+    Some(PathBuf::from(s))
 }
 
 /// Checks that `full`, a path in `plugin_dir`, does not resolve to a place
@@ -195,8 +207,10 @@ fn has_windows_executable_extension(path: &Path) -> bool {
 /// `plugin_dir` does not exist, there is nothing to resolve and the check
 /// passes. Whether the program exists is checked when the plugin is started.
 fn check_inside(full: &Path, plugin_dir: &Path) -> result::Result<(), String> {
-    let Ok(root) = plugin_dir.canonicalize() else {
-        return Ok(());
+    let root = match plugin_dir.canonicalize() {
+        Ok(root) => root,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("cannot resolve plugin directory: {e}")),
     };
 
     for path in full.ancestors() {

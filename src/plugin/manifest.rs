@@ -275,7 +275,7 @@ fn search(
         trace!(path = %path.display(), "checking plugin path");
 
         let candidate = path.join(MANIFEST_FILE_NAME);
-        if candidate.is_file() {
+        if !path.as_os_str().is_empty() && candidate.is_file() {
             found = Some((path.to_path_buf(), Manifest::new(&candidate)?));
         }
 
