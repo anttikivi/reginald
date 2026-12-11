@@ -16,62 +16,51 @@ use std::{
 };
 
 use error::Result;
-use manifest::MANIFEST_FILE_NAME;
-use manifest::Resource;
+use manifest::{MANIFEST_FILE_NAME, Manifest};
 
 use crate::{config, host::Host};
 
 #[derive(Debug)]
 pub struct Plugin {
-    #[expect(dead_code, reason = "will be used")]
-    command: Vec<String>,
-    description: Option<String>,
-    name: String,
+    manifest: Manifest,
     path: PathBuf,
+    /// The resolved form of [`Manifest::program`].
     #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     program: Program,
-    #[expect(dead_code, reason = "will be used")]
-    requires: Vec<String>,
-    #[expect(dead_code, reason = "will be used")]
-    resources: BTreeMap<String, Resource>,
-    #[expect(dead_code, reason = "will be used")]
-    version: String,
 }
 
 impl Plugin {
-    fn new(path: &Path, manifest: &manifest::Manifest, host: Host) -> Result<Self> {
-        if !manifest.os().contains(host.os()) {
+    fn new(path: PathBuf, manifest: Manifest, host: Host) -> Result<Self> {
+        if !manifest.os.contains(host.os()) {
             return Err(Error::UnsupportedOs {
-                name: manifest.name().to_owned(),
+                name: manifest.name,
                 os: host.os(),
             });
         }
 
-        Ok(Self {
-            command: manifest.command().to_owned(),
-            description: manifest.description().map(str::to_owned),
-            name: manifest.name().to_owned(),
-            path: path.to_path_buf(),
-            program: Program::new(manifest.command(), manifest.requires(), path).map_err(|e| {
+        let program =
+            Program::new(&manifest.program, &manifest.requires, &path).map_err(|reason| {
                 Error::Manifest {
                     path: path.join(MANIFEST_FILE_NAME),
-                    reason: e,
+                    reason,
                 }
-            })?,
-            requires: manifest.requires().to_owned(),
-            resources: manifest.resources().to_owned(),
-            version: manifest.version().to_owned(),
+            })?;
+
+        Ok(Self {
+            manifest,
+            path,
+            program,
         })
     }
 
     #[must_use]
     pub fn description(&self) -> Option<&str> {
-        self.description.as_deref()
+        self.manifest.description.as_deref()
     }
 
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.name
+        &self.manifest.name
     }
 
     #[must_use]
@@ -88,9 +77,7 @@ pub enum Program {
 }
 
 impl Program {
-    fn new(command: &[String], requires: &[String], path: &Path) -> result::Result<Self, String> {
-        let s = command.first().ok_or("no command")?;
-
+    fn new(s: &str, requires: &[String], path: &Path) -> result::Result<Self, String> {
         if Path::new(s).is_absolute() {
             return Ok(Self::Absolute(PathBuf::from(s)));
         }
@@ -181,6 +168,26 @@ impl Program {
     }
 }
 
+// TODO: Do more actual plugin work here after the base collection of plugins
+// work.
+/// Finds the enabled plugins and resolves their executables.
+///
+/// # Errors
+///
+/// Returns an error if a plugin name is invalid, a plugin cannot be found in
+/// `search_path`, or its manifest is missing, invalid, or has an invalid
+/// command.
+pub fn collect(
+    plugins: &BTreeMap<String, config::Plugin>,
+    search_path: &[PathBuf],
+    host: Host,
+) -> Result<Vec<Plugin>> {
+    manifest::collect(plugins, search_path)?
+        .into_iter()
+        .map(|(path, manifest)| Plugin::new(path, manifest, host))
+        .collect()
+}
+
 /// Returns `<path>.exe` if `Command` on Windows would try it before `path`,
 /// that is when `path` does not already end in `.exe`, ignoring case.
 fn windows_exe_candidate(path: &Path) -> Option<PathBuf> {
@@ -233,27 +240,4 @@ fn check_inside(full: &Path, plugin_dir: &Path) -> result::Result<(), String> {
     }
 
     Ok(())
-}
-
-// TODO: Do more actual plugin work here after the base collection of plugins
-// work.
-/// Finds the enabled plugins and resolves their executables.
-///
-/// # Errors
-///
-/// Returns an error if a plugin name is invalid, a plugin cannot be found in
-/// `search_path`, or its manifest is missing, invalid, or has an invalid
-/// command.
-pub fn collect(
-    plugins: &BTreeMap<String, config::Plugin>,
-    search_path: &[PathBuf],
-    host: Host,
-) -> Result<Vec<Plugin>> {
-    let mut result = Vec::new();
-
-    for (path, manifest) in manifest::collect(plugins, search_path)? {
-        result.push(Plugin::new(&path, &manifest, host)?);
-    }
-
-    Ok(result)
 }

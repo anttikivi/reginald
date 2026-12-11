@@ -50,31 +50,27 @@ fn program_resolves_absolute_capability_and_local_commands() {
     };
 
     assert_eq!(
-        Program::new(&[abs.to_owned()], &requires, dir),
+        Program::new(abs, &requires, dir),
         Ok(Program::Absolute(PathBuf::from(abs)))
     );
     assert_eq!(
-        Program::new(
-            &["{python}".to_owned(), "main.py".to_owned()],
-            &requires,
-            dir
-        ),
+        Program::new("{python}", &requires, dir),
         Ok(Program::Capability("python".to_owned()))
     );
     assert_eq!(
-        Program::new(&["./run".to_owned()], &requires, dir),
+        Program::new("./run", &requires, dir),
         Ok(Program::Local(dir.join("run")))
     );
     assert_eq!(
-        Program::new(&["./bin/./run".to_owned()], &requires, dir),
+        Program::new("./bin/./run", &requires, dir),
         Ok(Program::Local(dir.join("bin").join("run")))
     );
     assert_eq!(
-        Program::new(&["./a/../run".to_owned()], &requires, dir),
+        Program::new("./a/../run", &requires, dir),
         Ok(Program::Local(dir.join("run")))
     );
     assert_eq!(
-        Program::new(&["./run".to_owned()], &requires, Path::new("")),
+        Program::new("./run", &requires, Path::new("")),
         Ok(Program::Local(Path::new(".").join("run")))
     );
 }
@@ -100,15 +96,12 @@ fn windows_exe_candidate_follows_command() {
 }
 
 #[test]
-fn program_rejects_empty_and_invalid_commands() {
+fn program_rejects_invalid_commands() {
     let dir = Path::new("plugins/file");
     let requires = ["ruby".to_owned()];
-    assert_eq!(
-        Program::new(&[], &requires, dir),
-        Err("no command".to_owned())
-    );
 
     for bad in [
+        "",
         "tool",
         "../tool",
         "{unclosed",
@@ -132,7 +125,7 @@ fn program_rejects_empty_and_invalid_commands() {
         ".//etc/passwd",
     ] {
         assert!(
-            Program::new(&[bad.to_owned()], &requires, dir).is_err(),
+            Program::new(bad, &requires, dir).is_err(),
             "{bad:?} should be rejected"
         );
     }
@@ -148,7 +141,7 @@ fn program_accepts_local_commands_inside_the_plugin_directory() {
     for cmd in ["./bin/tool", "./bin/missing", "./missing/tool"] {
         let rel = cmd.strip_prefix("./").unwrap();
         assert_eq!(
-            Program::new(&[cmd.to_owned()], &[], &plugin_dir),
+            Program::new(cmd, &[], &plugin_dir),
             Ok(Program::Local(plugin_dir.join(rel))),
             "{cmd:?} should be accepted"
         );
@@ -181,13 +174,13 @@ fn program_rejects_local_commands_that_leave_the_plugin_directory_through_links(
         "./dangling",
     ] {
         assert!(
-            Program::new(&[bad.to_owned()], &[], &plugin_dir).is_err(),
+            Program::new(bad, &[], &plugin_dir).is_err(),
             "{bad:?} should be rejected"
         );
     }
 
     assert_eq!(
-        Program::new(&["./alias".to_owned()], &[], &plugin_dir),
+        Program::new("./alias", &[], &plugin_dir),
         Ok(Program::Local(plugin_dir.join("alias"))),
         "a link that stays in the plugin directory should be accepted"
     );
@@ -196,7 +189,7 @@ fn program_rejects_local_commands_that_leave_the_plugin_directory_through_links(
     let linked_dir = dir.path().join("linked");
     symlink(&plugin_dir, &linked_dir).unwrap();
     assert_eq!(
-        Program::new(&["./real".to_owned()], &[], &linked_dir),
+        Program::new("./real", &[], &linked_dir),
         Ok(Program::Local(linked_dir.join("real")))
     );
 
@@ -225,7 +218,7 @@ fn program_rejects_local_commands_that_leave_the_plugin_directory_through_links(
     symlink(&loop_b, &loop_a).unwrap();
     symlink(&loop_a, &loop_b).unwrap();
     assert!(
-        Program::new(&["./real".to_owned()], &[], &loop_a).is_err(),
+        Program::new("./real", &[], &loop_a).is_err(),
         "a symlink loop for the plugin directory should be rejected"
     );
 }
@@ -257,7 +250,7 @@ fn collect_skips_disabled_plugins() {
     let found = collect(&plugins, &[dir.path().to_path_buf()], HOST).unwrap();
 
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].name, "file");
+    assert_eq!(found[0].name(), "file");
 
     let invalid = BTreeMap::from([("a/b".to_owned(), disabled())]);
     assert!(
@@ -286,7 +279,7 @@ fn collect_searches_paths_in_order_of_precedence() {
 
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path, first.join("my_plugin-1"));
-    assert_eq!(found[0].description.as_deref(), Some("from first"));
+    assert_eq!(found[0].description(), Some("from first"));
     assert_eq!(
         found[0].program,
         Program::Local(first.join("my_plugin-1").join("first-bin"))
@@ -316,7 +309,7 @@ fn collect_uses_explicit_plugin_path_instead_of_search_paths() {
 
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path, explicit_dir);
-    assert_eq!(found[0].description.as_deref(), Some("from explicit"));
+    assert_eq!(found[0].description(), Some("from explicit"));
     assert_eq!(found[0].program, Program::Capability("python".to_owned()));
 }
 

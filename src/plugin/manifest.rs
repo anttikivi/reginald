@@ -6,6 +6,10 @@ use std::{
 };
 
 use serde::Deserialize;
+use toml::{
+    Spanned,
+    de::{DeTable, Deserializer},
+};
 use tracing::{debug, info, info_span, trace};
 
 use crate::{
@@ -22,60 +26,69 @@ pub(super) const MANIFEST_FILE_NAME: &str = "plugin.toml";
 pub type ProtocolVersion = u32;
 type Version = u32;
 
-/// A parsed plugin manifest. Each of the variants represents a manifest version
-/// as they require their own handling.
-#[derive(Clone, Debug)]
-pub(super) enum Manifest {
-    V0(File),
+/// A loaded plugin manifest. Every manifest version is converted into this
+/// after parsing so the rest of Reginald does not need to know which version
+/// the file uses.
+#[derive(Debug)]
+pub(super) struct Manifest {
+    /// The arguments that follow [`Manifest::program`] in `command`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
+    pub(super) args: Vec<String>,
+    pub(super) description: Option<String>,
+    pub(super) name: String,
+    pub(super) os: Set<Os>,
+    /// The first element of `command`, as written.
+    pub(super) program: String,
+    pub(super) protocols: Vec<ProtocolVersion>,
+    pub(super) requires: Vec<String>,
+    pub(super) resources: BTreeMap<String, Resource>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
+    pub(super) version: String,
 }
 
 impl Manifest {
     pub(super) fn new(manifest_path: &Path) -> Result<Self> {
-        let data = fs::read_to_string(manifest_path).map_err(|e| Error::Manifest {
-            path: manifest_path.to_path_buf(),
-            reason: e.to_string(),
-        })?;
-        let header: Header = toml::from_str(&data).map_err(|e| Error::Manifest {
-            path: manifest_path.to_path_buf(),
-            reason: e.to_string(),
-        })?;
-
-        let manifest = match header.manifest_version {
-            0 => Self::V0(toml::from_str(&data).map_err(|e| Error::Manifest {
+        fs::read_to_string(manifest_path)
+            .map_err(|e| e.to_string())
+            .and_then(|data| Self::parse(&data))
+            .map_err(|reason| Error::Manifest {
                 path: manifest_path.to_path_buf(),
-                reason: e.to_string(),
-            })?),
-            v => {
-                return Err(Error::Manifest {
-                    path: manifest_path.to_path_buf(),
-                    reason: format!("invalid manifest version: {v}"),
-                });
-            }
+                reason,
+            })
+    }
+
+    /// Parses and validates the manifest in `data`. The document is parsed once
+    /// and the `manifest` key selects the format the rest of it is deserialized
+    /// with.
+    fn parse(data: &str) -> result::Result<Self, String> {
+        let document = DeTable::parse(data).map_err(|e| e.to_string())?;
+        let header: Header = deserialize(document.clone(), data)?;
+
+        let manifest: Self = match header.manifest_version {
+            0 => deserialize::<FileV0>(document, data)?.try_into()?,
+            v => return Err(format!("invalid manifest version: {v}")),
         };
 
-        manifest.validate().map_err(|reason| Error::Manifest {
-            path: manifest_path.to_path_buf(),
-            reason,
-        })?;
+        manifest.validate()?;
 
         Ok(manifest)
     }
 
     fn validate(&self) -> result::Result<(), String> {
-        if !is_valid_name(self.name()) {
-            return Err(format!("invalid plugin name \"{}\"", self.name()));
+        if !is_valid_name(&self.name) {
+            return Err(format!("invalid plugin name \"{}\"", self.name));
         }
 
-        if !self.protocols().contains(&version::PLUGIN_PROTOCOL) {
+        if !self.protocols.contains(&version::PLUGIN_PROTOCOL) {
             return Err(format!(
                 "plugin supports protocol versions {:?}, wanted {}",
-                self.protocols(),
+                self.protocols,
                 version::PLUGIN_PROTOCOL
             ));
         }
 
         let mut required = BTreeSet::new();
-        for cap in self.requires() {
+        for cap in &self.requires {
             if !is_valid_name(cap) {
                 return Err(format!("invalid required capability name \"{cap}\""));
             }
@@ -87,9 +100,8 @@ impl Manifest {
             }
         }
 
-        // Maps each provided capability to the resource type that provides it.
         let mut provided = BTreeMap::new();
-        for (resource_type, resource) in self.resources() {
+        for (resource_type, resource) in &self.resources {
             self.validate_resource(resource_type, resource, &mut provided)?;
         }
 
@@ -113,7 +125,7 @@ impl Manifest {
                 ));
             }
 
-            if self.requires().contains(cap) {
+            if self.requires.contains(cap) {
                 return Err(format!(
                     "capability \"{cap}\" is both required and provided by resource \"{resource_type}\""
                 ));
@@ -136,62 +148,21 @@ impl Manifest {
 
         Ok(())
     }
-
-    #[must_use]
-    pub(super) fn command(&self) -> &[String] {
-        match self {
-            Self::V0(f) => &f.command,
-        }
-    }
-
-    #[must_use]
-    pub(super) fn description(&self) -> Option<&str> {
-        match self {
-            Self::V0(f) => f.description.as_deref(),
-        }
-    }
-
-    #[must_use]
-    pub(super) fn name(&self) -> &str {
-        match self {
-            Self::V0(f) => &f.name,
-        }
-    }
-
-    pub(super) fn os(&self) -> &Set<Os> {
-        match self {
-            Self::V0(f) => &f.os,
-        }
-    }
-
-    pub(super) fn protocols(&self) -> &[ProtocolVersion] {
-        match self {
-            Self::V0(f) => &f.protocols,
-        }
-    }
-
-    pub(super) fn requires(&self) -> &[String] {
-        match self {
-            Self::V0(f) => &f.requires,
-        }
-    }
-
-    pub(super) fn resources(&self) -> &BTreeMap<String, Resource> {
-        match self {
-            Self::V0(f) => &f.resources,
-        }
-    }
-
-    pub(super) fn version(&self) -> &String {
-        match self {
-            Self::V0(f) => &f.version,
-        }
-    }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct File {
+pub(super) struct Resource {
+    #[expect(dead_code, reason = "will be used")]
+    description: Option<String>,
+    #[serde(default)]
+    provides: Vec<String>,
+}
+
+/// Version 0 of the manifest file format.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct FileV0 {
     command: Vec<String>,
     description: Option<String>,
     name: String,
@@ -207,26 +178,34 @@ pub struct File {
     _manifest_version: Version,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub(super) struct Resource {
-    #[expect(dead_code, reason = "will be used")]
-    description: Option<String>,
-    #[serde(default)]
-    provides: Vec<String>,
+impl TryFrom<FileV0> for Manifest {
+    type Error = String;
+
+    fn try_from(file: FileV0) -> result::Result<Self, String> {
+        let mut command = file.command.into_iter();
+        let program = command.next().ok_or("`command` is empty")?;
+
+        Ok(Self {
+            args: command.collect(),
+            description: file.description,
+            name: file.name,
+            os: file.os,
+            program,
+            protocols: file.protocols,
+            requires: file.requires,
+            resources: file.resources,
+            version: file.version,
+        })
+    }
 }
 
+/// The keys every manifest version has. Only used to pick the format the full
+/// document is read with.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct Header {
     #[serde(rename = "manifest")]
     manifest_version: Version,
-}
-
-pub(super) fn is_valid_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Finds and loads the manifests for all enabled plugins.
@@ -255,11 +234,17 @@ pub(super) fn collect(
 
         trace!("looking for manifest");
         let manifest = search(key, value, search_path)?;
-        info!(path = %manifest.0.display(), "found manifest");
+        debug!(path = %manifest.0.display(), "found manifest");
         found.push(manifest);
     }
 
     Ok(found)
+}
+
+pub(super) fn is_valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn search(
@@ -267,7 +252,6 @@ fn search(
     plugin_config: &config::Plugin,
     search_path: &[PathBuf],
 ) -> Result<(PathBuf, Manifest)> {
-    // Store the final full path and the parsed manifest.
     let mut found = None;
     let mut searched = Vec::with_capacity(search_path.len());
 
@@ -305,12 +289,12 @@ fn search(
         }
     };
 
-    if manifest.name() != name {
+    if manifest.name != name {
         return Err(Error::Manifest {
             path: path.join(MANIFEST_FILE_NAME),
             reason: format!(
                 "manifest advertises name \"{}\", expected \"{name}\"",
-                manifest.name()
+                manifest.name
             ),
         });
     }
@@ -319,6 +303,18 @@ fn search(
     trace!(?manifest, "parsed manifest");
 
     Ok((path, manifest))
+}
+
+/// Deserializes `T` from the parsed document `document`, rendering any error
+/// against the source text `data`.
+fn deserialize<'i, T: Deserialize<'i>>(
+    document: Spanned<DeTable<'i>>,
+    data: &str,
+) -> result::Result<T, String> {
+    T::deserialize(Deserializer::from(document)).map_err(|mut e| {
+        e.set_input(Some(data));
+        e.to_string()
+    })
 }
 
 #[cfg(test)]
@@ -342,7 +338,7 @@ description = "Manage files"
 os = "linux"
 protocols = [99, {}]
 requires = ["python"]
-command = ["./file"]
+command = ["./file", "--serve", "main.py"]
 
 [resources.link]
 "#,
@@ -351,16 +347,18 @@ command = ["./file"]
         );
 
         let manifest = Manifest::new(&path).unwrap();
-        assert_eq!(manifest.name(), "file");
-        assert_eq!(manifest.description(), Some("Manage files"));
-        assert_eq!(manifest.command(), ["./file"]);
-        assert!(manifest.os().contains(Os::Linux), "os should contain linux");
+        assert_eq!(manifest.name, "file");
+        assert_eq!(manifest.version, "0.1.0");
+        assert_eq!(manifest.description.as_deref(), Some("Manage files"));
+        assert_eq!(manifest.program, "./file");
+        assert_eq!(manifest.args, ["--serve", "main.py"]);
+        assert!(manifest.os.contains(Os::Linux), "os should contain linux");
         assert!(
-            !manifest.os().contains(Os::Macos),
+            !manifest.os.contains(Os::Macos),
             "os should not contain macos"
         );
         assert!(
-            manifest.resources().contains_key("link"),
+            manifest.resources.contains_key("link"),
             "resources should contain link"
         );
     }
@@ -383,9 +381,9 @@ command = ["./file"]
         );
 
         let manifest = Manifest::new(&path).unwrap();
-        assert_eq!(manifest.os(), &Set::default());
+        assert_eq!(manifest.os, Set::default());
         assert!(
-            manifest.resources().is_empty(),
+            manifest.resources.is_empty(),
             "resources should default to empty"
         );
     }
@@ -397,10 +395,10 @@ command = ["./file"]
 
         let path = write_manifest(dir.path(), &format!("{base}os = [\"linux\", \"macos\"]\n"));
         let manifest = Manifest::new(&path).unwrap();
-        assert!(manifest.os().contains(Os::Linux), "os should contain linux");
-        assert!(manifest.os().contains(Os::Macos), "os should contain macos");
+        assert!(manifest.os.contains(Os::Linux), "os should contain linux");
+        assert!(manifest.os.contains(Os::Macos), "os should contain macos");
         assert!(
-            !manifest.os().contains(Os::Windows),
+            !manifest.os.contains(Os::Windows),
             "os should not contain windows"
         );
 
@@ -469,6 +467,46 @@ command = ["./file"]
             matches!(Manifest::new(&path), Err(Error::Manifest { .. })),
             "unknown field in manifest should fail"
         );
+    }
+
+    #[test]
+    fn rejects_empty_command() {
+        let dir = TempDir::new().unwrap();
+        let content = valid_manifest("file", "./file", None)
+            .replace(r#"command = ["./file"]"#, "command = []");
+        let path = write_manifest(dir.path(), &content);
+
+        match Manifest::new(&path) {
+            Err(Error::Manifest { reason, .. }) => {
+                assert!(
+                    reason.contains("`command` is empty"),
+                    "unexpected reason: {reason}"
+                );
+            }
+            r => panic!("unexpected result: {r:?}"),
+        }
+    }
+
+    #[test]
+    fn errors_show_the_offending_line() {
+        let dir = TempDir::new().unwrap();
+        let base = valid_manifest("file", "./file", None);
+
+        for (content, line) in [
+            (format!("{base}extra = true\n"), "extra = true"),
+            ("manifest = \"zero\"\n".to_owned(), "manifest = \"zero\""),
+        ] {
+            let path = write_manifest(dir.path(), &content);
+            match Manifest::new(&path) {
+                Err(Error::Manifest { reason, .. }) => {
+                    assert!(
+                        reason.contains(line),
+                        "reason should show {line:?}: {reason}"
+                    );
+                }
+                r => panic!("unexpected result for {content:?}: {r:?}"),
+            }
+        }
     }
 
     #[test]
