@@ -10,7 +10,7 @@ use toml::{
     Spanned,
     de::{DeTable, Deserializer},
 };
-use tracing::{debug, info, info_span, trace};
+use tracing::{debug, info_span, trace};
 
 use crate::{
     config,
