@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     result,
@@ -79,6 +79,12 @@ impl Manifest {
             return Err(format!("invalid plugin name \"{}\"", self.name));
         }
 
+        for (i, v) in self.protocols.iter().enumerate() {
+            if is_duplicate(&self.protocols, i, v) {
+                return Err(format!("protocol version {v} is listed more than once"));
+            }
+        }
+
         if !self.protocols.contains(&version::PLUGIN_PROTOCOL) {
             return Err(format!(
                 "plugin supports protocol versions {:?}, wanted {}",
@@ -87,38 +93,35 @@ impl Manifest {
             ));
         }
 
-        let mut required = BTreeSet::new();
-        for cap in &self.requires {
+        for (i, cap) in self.requires.iter().enumerate() {
             if !is_valid_name(cap) {
                 return Err(format!("invalid required capability name \"{cap}\""));
             }
 
-            if !required.insert(cap.as_str()) {
+            if is_duplicate(&self.requires, i, cap) {
                 return Err(format!(
                     "capability \"{cap}\" is listed more than once in `requires`"
                 ));
             }
         }
 
-        let mut provided = BTreeMap::new();
         for (resource_type, resource) in &self.resources {
-            self.validate_resource(resource_type, resource, &mut provided)?;
+            self.validate_resource(resource_type, resource)?;
         }
 
         Ok(())
     }
 
-    fn validate_resource<'a>(
+    fn validate_resource(
         &self,
-        resource_type: &'a str,
-        resource: &'a Resource,
-        provided: &mut BTreeMap<&'a str, &'a str>,
+        resource_type: &str,
+        resource: &Resource,
     ) -> result::Result<(), String> {
         if !is_valid_name(resource_type) {
             return Err(format!("invalid resource type name \"{resource_type}\""));
         }
 
-        for cap in &resource.provides {
+        for (i, cap) in resource.provides.iter().enumerate() {
             if !is_valid_name(cap) {
                 return Err(format!(
                     "invalid provided capability name \"{cap}\" in resource \"{resource_type}\""
@@ -131,18 +134,21 @@ impl Manifest {
                 ));
             }
 
-            match provided.insert(cap.as_str(), resource_type) {
-                None => {}
-                Some(other) if other == resource_type => {
-                    return Err(format!(
-                        "capability \"{cap}\" is listed more than once in `provides` of resource \"{resource_type}\""
-                    ));
-                }
-                Some(other) => {
-                    return Err(format!(
-                        "capability \"{cap}\" is provided by both resource \"{other}\" and \"{resource_type}\""
-                    ));
-                }
+            if is_duplicate(&resource.provides, i, cap) {
+                return Err(format!(
+                    "capability \"{cap}\" is listed more than once in `provides` of resource \"{resource_type}\""
+                ));
+            }
+
+            if let Some((other, _)) = self
+                .resources
+                .iter()
+                .take_while(|(name, _)| name.as_str() != resource_type)
+                .find(|(_, o)| o.provides.contains(cap))
+            {
+                return Err(format!(
+                    "capability \"{cap}\" is provided by both resource \"{other}\" and \"{resource_type}\""
+                ));
             }
         }
 
@@ -315,6 +321,10 @@ fn deserialize<'i, T: Deserialize<'i>>(
         e.set_input(Some(data));
         e.to_string()
     })
+}
+
+fn is_duplicate<T: PartialEq>(items: &[T], index: usize, item: &T) -> bool {
+    items.iter().take(index).any(|o| o == item)
 }
 
 #[cfg(test)]
@@ -610,6 +620,29 @@ command = ["./file"]
         assert!(
             Manifest::new(&path).is_ok(),
             "distinct provided capabilities should be allowed"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_protocols() {
+        let dir = TempDir::new().unwrap();
+        let path = write_manifest(
+            dir.path(),
+            &format!(
+                r#"
+manifest = 0
+name = "file"
+version = "0.1.0"
+protocols = [{0}, {0}]
+command = ["./file"]
+"#,
+                version::PLUGIN_PROTOCOL
+            ),
+        );
+
+        assert!(
+            matches!(Manifest::new(&path), Err(Error::Manifest { .. })),
+            "duplicate protocol version should be rejected"
         );
     }
 
