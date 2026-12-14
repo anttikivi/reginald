@@ -26,6 +26,10 @@ pub struct Cli {
     #[arg(short, long = "config", global = true, value_name = "FILE")]
     pub config_file: Option<PathBuf>,
 
+    /// Maximum number of plugins running concurrently. 0 means unlimited.
+    #[arg(short, long, global = true, value_name = "N")]
+    pub jobs: Option<usize>,
+
     /// Set the log level.
     #[arg(long, global = true, value_name = "LEVEL", value_parser = level_filter_parser(), conflicts_with_all = ["quiet", "verbose"])]
     pub log_level: Option<LevelFilter>,
@@ -60,6 +64,14 @@ impl Cli {
                 .map(PathBuf::from)
         });
 
+        let mut jobs = self.jobs;
+        if jobs.is_none() {
+            jobs = parse_env(&var, "REGINALD_JOBS", |s| {
+                s.parse::<usize>()
+                    .map_err(|e| format!("invalid value \"{s}\": {e}"))
+            })?;
+        }
+
         let mut level_filter = if self.quiet {
             Some(LevelFilter::ERROR)
         } else {
@@ -72,7 +84,7 @@ impl Cli {
         };
 
         if level_filter.is_none() {
-            level_filter = log_level_from_env(&var)?;
+            level_filter = parse_env(&var, "REGINALD_LOG_LEVEL", log_level::parse)?;
         }
 
         let plugin_path = self.plugin_path.clone().or_else(|| {
@@ -83,6 +95,7 @@ impl Cli {
 
         Ok(LoadOptions {
             config_file,
+            jobs,
             log_level: level_filter,
             plugin_path,
         })
@@ -108,16 +121,16 @@ pub enum Command {
         /// Only print the actions that would have run.
         #[arg(short = 'n', long)]
         dry_run: bool,
-        /// Maximum number of threads to use. 0 means unlimited.
-        #[arg(short, long, value_name = "N")]
-        jobs: Option<u8>,
     },
     #[command(aliases = ["ls"])]
     List,
 }
 
-fn log_level_from_env(var: impl Fn(&str) -> Option<OsString>) -> Result<Option<LevelFilter>> {
-    let name = "REGINALD_LOG_LEVEL";
+fn parse_env<T>(
+    var: impl Fn(&str) -> Option<OsString>,
+    name: &'static str,
+    parse: impl FnOnce(&str) -> result::Result<T, String>,
+) -> Result<Option<T>> {
     let Some(s) = var(name).filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
@@ -131,7 +144,7 @@ fn log_level_from_env(var: impl Fn(&str) -> Option<OsString>) -> Result<Option<L
         reason: format!("value {s:?} is not valid Unicode"),
     })?;
 
-    log_level::parse(s)
+    parse(s)
         .map(Some)
         .map_err(|reason| Error::EnvironmentVariable { name, reason })
 }
@@ -199,6 +212,7 @@ mod tests {
         let opts = load_options(&[], &[]).unwrap();
         assert_eq!(working_dirs(&[], &[]), Vec::<PathBuf>::new());
         assert_eq!(opts.config_file, None);
+        assert_eq!(opts.jobs, None);
         assert_eq!(opts.log_level, None);
         assert_eq!(opts.plugin_path, None);
     }
@@ -234,12 +248,14 @@ mod tests {
         let vars = [
             ("REGINALD_CHDIR", ""),
             ("REGINALD_CONFIG_FILE", ""),
+            ("REGINALD_JOBS", ""),
             ("REGINALD_LOG_LEVEL", ""),
             ("REGINALD_PLUGIN_PATH", ""),
         ];
         let opts = load_options(&[], &vars).unwrap();
         assert_eq!(working_dirs(&[], &vars), Vec::<PathBuf>::new());
         assert_eq!(opts.config_file, None);
+        assert_eq!(opts.jobs, None);
         assert_eq!(opts.log_level, None);
         assert_eq!(opts.plugin_path, None);
     }
@@ -358,16 +374,62 @@ mod tests {
             matches!(cli(&["ls"]).command, Some(Command::List)),
             "`ls` alias should parse to Command::List"
         );
-        assert!(
-            matches!(
-                cli(&["apply", "-n", "-j", "4"]).command,
-                Some(Command::Apply {
-                    dry_run: true,
-                    jobs: Some(4)
-                })
-            ),
-            "`apply -n -j 4` should parse dry_run and jobs"
+        let apply = cli(&["apply", "-n", "-j", "4"]);
+        assert!(matches!(
+            apply.command,
+            Some(Command::Apply { dry_run: true })
+        ));
+        assert_eq!(apply.jobs, Some(4));
+    }
+
+    #[test]
+    fn jobs_flag_is_global_and_overrides_invalid_env() {
+        let vars = [("REGINALD_JOBS", "invalid")];
+        assert_eq!(
+            load_options(&["-j", "0", "apply"], &vars).unwrap().jobs,
+            Some(0)
         );
+        assert_eq!(
+            load_options(&["list", "--jobs", "256"], &vars)
+                .unwrap()
+                .jobs,
+            Some(256)
+        );
+        assert!(Cli::try_parse_from(["reginald", "apply", "-j", "-1"]).is_err());
+    }
+
+    #[test]
+    fn jobs_env_is_checked_for_every_subcommand() {
+        for command in ["apply", "list"] {
+            let opts = load_options(&[command], &[("REGINALD_JOBS", "512")]).unwrap();
+            assert_eq!(opts.jobs, Some(512));
+            let overflow = format!("{}0", usize::MAX);
+            for value in ["-1", &overflow, "invalid"] {
+                assert!(matches!(
+                    load_options(&[command], &[("REGINALD_JOBS", value)]),
+                    Err(Error::EnvironmentVariable {
+                        name: "REGINALD_JOBS",
+                        ..
+                    })
+                ));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_jobs_env_is_an_error() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let result = cli(&["apply"])
+            .load_options(|name| (name == "REGINALD_JOBS").then(|| OsString::from_vec(vec![0xff])));
+        assert!(matches!(
+            result,
+            Err(Error::EnvironmentVariable {
+                name: "REGINALD_JOBS",
+                ..
+            })
+        ));
     }
 
     #[test]

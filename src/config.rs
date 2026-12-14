@@ -14,7 +14,9 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     mem,
+    num::NonZeroUsize,
     path::{Path, PathBuf},
+    thread,
 };
 
 use serde::Deserialize;
@@ -29,6 +31,7 @@ use raw::{PluginOverride, RawConfig, RawPlugin, RawResource, ResourceOverride};
 
 #[derive(Debug)]
 pub struct Config {
+    jobs: usize,
     log_level: LevelFilter,
     plugin_path: Vec<PathBuf>,
     plugins: BTreeMap<String, Plugin>,
@@ -49,6 +52,7 @@ impl Config {
             raw.apply(o);
         }
 
+        let jobs = opts.jobs.unwrap_or(raw.jobs);
         let log_level = opts.log_level.unwrap_or(raw.log_level);
         let plugin_path =
             resolve_plugin_path(raw.plugin_path, opts.plugin_path.as_deref(), &var, home)?;
@@ -56,11 +60,18 @@ impl Config {
         let resources = resolve_resources(raw.resources, overrides.resources, host)?;
 
         Ok(Config {
+            jobs,
             log_level,
             plugin_path,
             plugins,
             resources,
         })
+    }
+
+    /// Maximum number of concurrent plugins, or zero for no limit.
+    #[must_use]
+    pub fn jobs(&self) -> usize {
+        self.jobs
     }
 
     #[must_use]
@@ -147,6 +158,7 @@ pub struct Resource {
 #[derive(Debug, Default)]
 pub struct LoadOptions {
     pub config_file: Option<PathBuf>,
+    pub jobs: Option<usize>,
     pub log_level: Option<LevelFilter>,
     pub plugin_path: Option<Vec<PathBuf>>,
 }
@@ -173,6 +185,10 @@ pub fn load(
         var,
         home,
     )
+}
+
+fn default_jobs() -> usize {
+    thread::available_parallelism().map_or(1, NonZeroUsize::get)
 }
 
 fn resolve_plugin_path(

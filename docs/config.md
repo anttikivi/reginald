@@ -116,7 +116,7 @@ overrides it.
 | ------------- | ------------------ | ------------------------- | ---------------------------------------------------------------- |
 | `log-level`   | string             | `"warn"`                  | `off`, `error`, `warn`, `info`, `debug`, or `trace`.             |
 | `plugin-path` | string or string[] | see [below](#plugin-path) | Directories to search for plugins, in order of precedence.       |
-| `jobs`        | integer            | number of logical CPUs    | Maximum number of plugins running concurrently. `0` is no limit. |
+| `jobs`        | integer            | available parallelism     | Maximum number of plugins running concurrently. `0` is no limit. |
 | `plugins`     | table              | `{}`                      | Plugin declarations; see [plugins](#plugins).                    |
 | `resources`   | table              | `{}`                      | Resource declarations; see [resources](#resources).              |
 | `override`    | table              | `{}`                      | Host-specific overrides; see [overrides](#overrides).            |
@@ -146,7 +146,9 @@ When nothing sets `plugin-path`, Reginald uses:
 
 Reginald runs at most one process per plugin and sends it one request at a time,
 so `jobs` controls how many plugins can work in parallel. Valid values are
-integers from `0` to `255`, where `0` means no limit.
+non-negative integers, where `0` means no limit. The default is the available
+parallelism reported by the system. If Reginald cannot determine it, the default
+is 1.
 
 ## Plugins
 

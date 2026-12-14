@@ -25,6 +25,8 @@ use crate::log_level;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) struct RawConfig {
+    #[serde(default = "super::default_jobs")]
+    pub(super) jobs: usize,
     #[serde(
         default = "log_level::default",
         deserialize_with = "log_level::deserialize"
@@ -56,6 +58,9 @@ impl RawConfig {
     }
 
     pub(super) fn apply(&mut self, o: GlobalOverride) {
+        if let Some(jobs) = o.jobs {
+            self.jobs = jobs;
+        }
         if let Some(l) = o.log_level {
             self.log_level = l;
         }
@@ -163,6 +168,7 @@ pub(super) struct Overrides {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) struct GlobalOverride {
+    jobs: Option<usize>,
     #[serde(default, deserialize_with = "log_level::deserialize_option")]
     log_level: Option<LevelFilter>,
     #[serde(default, deserialize_with = "one_or_many_paths")]

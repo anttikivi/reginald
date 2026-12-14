@@ -27,6 +27,30 @@ fn config(data: &str, opts: &LoadOptions, vars: &[(&str, &str)]) -> Result<Confi
 const DEBUG_FILE: &str = r#"log-level = "debug""#;
 
 #[test]
+fn jobs_defaults_to_available_parallelism() {
+    let cfg = config("", &LoadOptions::default(), &[]).unwrap();
+    assert_eq!(cfg.jobs(), default_jobs());
+    assert_ne!(cfg.jobs(), 0);
+}
+
+#[test]
+fn jobs_accepts_only_values_in_range() {
+    let opts = LoadOptions::default();
+    for jobs in [0, 256] {
+        assert_eq!(
+            config(&format!("jobs = {jobs}"), &opts, &[])
+                .unwrap()
+                .jobs(),
+            jobs
+        );
+    }
+    for jobs in [-1, i128::MAX] {
+        assert!(config(&format!("jobs = {jobs}"), &opts, &[]).is_err());
+        assert!(config(&format!("[[override.global]]\njobs = {jobs}"), &opts, &[]).is_err());
+    }
+}
+
+#[test]
 fn log_level_defaults_to_warn() {
     assert_eq!(
         config("", &LoadOptions::default(), &[]).unwrap().log_level,
@@ -259,21 +283,25 @@ path = "/linux/file"
 #[test]
 fn global_override_applies_by_specificity_and_respects_load_options() {
     let data = r#"
+jobs = 1
 log-level = "warn"
 plugin-path = ["~/base"]
 
 [[override.global]]
 when = { os = ["linux", "macos"] }
+jobs = 2
 log-level = "info"
 plugin-path = "$EXTRA/unix"
 
 [[override.global]]
 when = { os = "linux", arch = "x86_64" }
+jobs = 512
 log-level = "debug"
 plugin-path = ["~/linux"]
 
 [[override.global]]
 when = { os = "windows" }
+jobs = 8
 log-level = "trace"
 plugin-path = "$UNSET_WINDOWS"
 "#;
@@ -284,6 +312,7 @@ plugin-path = "$UNSET_WINDOWS"
         &[("EXTRA", "/opt")],
     )
     .unwrap();
+    assert_eq!(linux.jobs(), 512);
     assert_eq!(linux.log_level(), LevelFilter::DEBUG);
     assert_eq!(
         linux.plugin_path(),
@@ -295,11 +324,13 @@ plugin-path = "$UNSET_WINDOWS"
     );
 
     let opts = LoadOptions {
+        jobs: Some(0),
         log_level: Some(LevelFilter::ERROR),
         plugin_path: Some(vec![PathBuf::from("/cli")]),
         ..LoadOptions::default()
     };
     let with_opts = config_for(data, &opts, LINUX_X86_64, &[]).unwrap();
+    assert_eq!(with_opts.jobs(), 0);
     assert_eq!(with_opts.log_level(), LevelFilter::ERROR);
     assert_eq!(with_opts.plugin_path(), [PathBuf::from("/cli")]);
 }
