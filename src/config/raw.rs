@@ -52,7 +52,7 @@ impl RawConfig {
             source: e,
         })?;
 
-        debug!(?config, "parsed raw config");
+        debug!(path = %path.display(), "parsed raw config");
 
         Ok(config)
     }

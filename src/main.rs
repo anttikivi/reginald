@@ -140,7 +140,12 @@ fn run() -> Result<(), Error> {
         &env::home_dir().ok_or(Error::Home)?,
     )?;
 
-    debug!(?config, "loaded config");
+    debug!(
+        jobs = config.jobs(),
+        plugins = config.plugins().len(),
+        resources = config.resources().len(),
+        "loaded config"
+    );
 
     logger::set_level(config.log_level());
     logger::finish_buffering();

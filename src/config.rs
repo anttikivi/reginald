@@ -20,7 +20,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use toml::Table;
+use serde_json::{Map, Value};
 use tracing::{info, level_filters::LevelFilter};
 
 use crate::host::Host;
@@ -57,7 +57,7 @@ impl Config {
         let plugin_path =
             resolve_plugin_path(raw.plugin_path, opts.plugin_path.as_deref(), &var, home)?;
         let plugins = resolve_plugins(raw.plugins, overrides.plugins, host, &var, home)?;
-        let resources = resolve_resources(raw.resources, overrides.resources, host)?;
+        let resources = resolve_resources(raw.resources, overrides.resources, host, &var)?;
 
         Ok(Config {
             jobs,
@@ -147,12 +147,19 @@ pub struct Resource {
     enable: bool,
     #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     depends_on: Vec<String>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
-    params: Table,
+    params: Map<String, Value>,
     #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     provides: Vec<String>,
     #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     ty: (String, String),
+}
+
+impl Resource {
+    /// Expanded parameters ready to send to the plugin as a JSON object.
+    #[must_use]
+    pub fn params(&self) -> &Map<String, Value> {
+        &self.params
+    }
 }
 
 #[derive(Debug, Default)]
@@ -270,6 +277,7 @@ fn resolve_resources(
     mut raw_resources: BTreeMap<String, RawResource>,
     resource_overrides: BTreeMap<String, Vec<ResourceOverride>>,
     host: Host,
+    var: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<BTreeMap<String, Resource>> {
     if raw_resources.contains_key("") {
         return Err(Error::Invalid("empty resource key".into()));
@@ -296,12 +304,14 @@ fn resolve_resources(
         .into_iter()
         .filter(|(_, p)| p.when.matches(host))
         .map(|(k, r)| {
+            let params = expand::expand_params(r.params, var)
+                .map_err(|reason| Error::Invalid(format!("resource {k:?} params{reason}")))?;
             Ok((
                 k,
                 Resource {
                     depends_on: r.depends_on,
                     enable: r.enable,
-                    params: r.params,
+                    params,
                     provides: r.provides,
                     ty: r.ty,
                 },

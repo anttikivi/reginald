@@ -1,10 +1,13 @@
 use std::{
     ffi::OsString,
     path::{self, Path, PathBuf},
+    result,
 };
 
-use super::error::Error;
-use super::error::Result;
+use serde_json::{Map, Number, Value as JsonValue};
+use toml::{Table, Value as TomlValue};
+
+use super::error::{Error, Result};
 
 /// Expands a leading `~` and environment variables in a path from the config
 /// file.
@@ -26,19 +29,57 @@ pub(super) fn expand_path(
     expand(s, var, Some(home), cfg!(windows), true).map(PathBuf::from)
 }
 
+/// Converts a parameter table to a JSON object. Build the path to an invalid
+/// value only when conversion fails.
+pub(super) fn expand_params(
+    params: Table,
+    var: &impl Fn(&str) -> Option<OsString>,
+) -> result::Result<Map<String, JsonValue>, String> {
+    params
+        .into_iter()
+        .map(|(key, value)| {
+            let value = expand_param(value, var).map_err(|e| format!("[{key:?}]{e}"))?;
+            Ok((key, value))
+        })
+        .collect()
+}
+
+fn expand_param(
+    value: TomlValue,
+    var: &impl Fn(&str) -> Option<OsString>,
+) -> result::Result<JsonValue, String> {
+    match value {
+        TomlValue::String(s) => expand_env(&s, var)
+            .map(JsonValue::String)
+            .map_err(|e| format!(": {e}")),
+        TomlValue::Integer(i) => Ok(JsonValue::from(i)),
+        TomlValue::Float(f) => Number::from_f64(f)
+            .map(JsonValue::Number)
+            .ok_or_else(|| ": non-finite floats are not supported".to_owned()),
+        TomlValue::Boolean(b) => Ok(JsonValue::Bool(b)),
+        TomlValue::Datetime(_) => Err(": dates and times are not supported".to_owned()),
+        TomlValue::Array(values) => values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| expand_param(v, var).map_err(|e| format!("[{i}]{e}")))
+            .collect::<result::Result<_, _>>()
+            .map(JsonValue::Array),
+        TomlValue::Table(table) => expand_params(table, var).map(JsonValue::Object),
+    }
+}
+
 /// Expands environment variables in a string from the config file.
 ///
 /// Supported forms are `$NAME`, `${NAME}`, and on Windows also `%NAME%`. `$$`
 /// and (on Windows) `%%` produce a literal `$` or `%`. Referencing an unset
 /// variable is an error rather than an empty string. Unlike [`expand_path`],
 /// this does not expand `~`.
-#[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
-pub(super) fn expand_env(raw: &str, var: impl Fn(&str) -> Option<OsString>) -> Result<String> {
+fn expand_env(raw: &str, var: impl Fn(&str) -> Option<OsString>) -> Result<String> {
     expand(raw, var, None, cfg!(windows), false)?
         .into_string()
-        .map_err(|s| Error::VariableExpansion {
+        .map_err(|_| Error::VariableExpansion {
             value: raw.to_owned(),
-            reason: format!("result \"{}\" is not valid Unicode", s.to_string_lossy()),
+            reason: "result is not valid Unicode".to_owned(),
         })
 }
 

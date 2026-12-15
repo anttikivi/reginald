@@ -451,6 +451,100 @@ type = "file.copy"
 }
 
 #[test]
+fn params_expand_string_values_and_preserve_json_types() {
+    let data = r#"
+[resources.app]
+type = "file.link"
+[resources.app.params]
+"$KEY" = "~/${DIR}/$$file"
+nested = [{ values = ["$VALUE", 42, true, 1.25, -9223372036854775808] }]
+empty = {}
+list = []
+[resources.other]
+type = "file.link"
+"#;
+    let cfg = config(
+        data,
+        &LoadOptions::default(),
+        &[("DIR", "bin"), ("VALUE", "$UNSET")],
+    )
+    .unwrap();
+    let expected = serde_json::json!({
+        "$KEY": "~/bin/$file",
+        "nested": [{"values": ["$UNSET", 42, true, 1.25, i64::MIN]}],
+        "empty": {},
+        "list": [],
+    });
+    assert_eq!(
+        cfg.resources()["app"].params(),
+        expected.as_object().unwrap()
+    );
+    assert!(cfg.resources()["other"].params().is_empty());
+}
+
+#[test]
+fn params_expand_only_after_host_filtering_and_overrides() {
+    let data = r#"
+[resources.app]
+type = "file.link"
+params = { name = "$UNSET", count = 3 }
+
+[[override.resources.app]]
+when = { os = "linux" }
+params = { name = "$NAME" }
+
+[[override.resources.app]]
+when = { os = "windows" }
+params = { name = "$UNSET" }
+
+[resources.other]
+type = "file.link"
+when = { os = "windows" }
+params = { name = "$UNSET", value = nan }
+"#;
+    let cfg = config_for(
+        data,
+        &LoadOptions::default(),
+        LINUX_X86_64,
+        &[("NAME", "example")],
+    )
+    .unwrap();
+    let params = cfg.resources()["app"].params();
+    assert_eq!(params["name"], "example");
+    assert_eq!(params["count"], 3);
+    assert!(!cfg.resources().contains_key("other"));
+}
+
+#[test]
+fn invalid_nested_params_report_the_resource_and_location() {
+    for (value, reason) in [
+        ("1979-05-27", "dates and times"),
+        ("07:32:00", "dates and times"),
+        ("1979-05-27T07:32:00Z", "dates and times"),
+        ("inf", "non-finite"),
+        ("-inf", "non-finite"),
+        ("nan", "non-finite"),
+        (r#""$UNSET""#, "UNSET"),
+    ] {
+        let data = format!(
+            r#"
+[resources.app]
+type = "file.link"
+params = {{ items = [0, {{ key = {value} }}] }}
+"#
+        );
+        let err = config(&data, &LoadOptions::default(), &[])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(r#"resource "app" params["items"][1]["key"]"#),
+            "{err}"
+        );
+        assert!(err.contains(reason), "{err}");
+    }
+}
+
+#[test]
 fn resources_filter_by_host_and_apply_overrides() {
     let data = r#"
 [resources.app]
