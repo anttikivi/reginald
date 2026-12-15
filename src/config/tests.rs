@@ -176,6 +176,69 @@ node = { resource = "runtime.node" }
 }
 
 #[test]
+fn runtime_paths_expand_tilde_and_variables() {
+    let data = r#"
+[plugins.file.runtimes]
+python = { path = "~/${DIR}/$EXE" }
+node = { resource = "runtime.$EXE" }
+"#;
+    let cfg = config(
+        data,
+        &LoadOptions::default(),
+        &[("DIR", "bin"), ("EXE", "python3")],
+    )
+    .unwrap();
+    let runtimes = cfg.plugins()["file"].runtimes();
+    assert_eq!(
+        runtimes["python"],
+        Binding::Path(PathBuf::from("/home/u/bin/python3"))
+    );
+    assert_eq!(
+        runtimes["node"],
+        Binding::Resource("runtime.$EXE".to_owned())
+    );
+}
+
+#[test]
+fn runtime_paths_expand_after_overrides() {
+    let data = r#"
+[plugins.file.runtimes]
+python = { path = "$UNSET/python" }
+
+[[override.plugins.file]]
+when = { os = "linux" }
+runtimes = { python = { path = "$BIN/python3" } }
+"#;
+    let cfg = config_for(
+        data,
+        &LoadOptions::default(),
+        LINUX_X86_64,
+        &[("BIN", "/opt/bin")],
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.plugins()["file"].runtimes()["python"],
+        Binding::Path(PathBuf::from("/opt/bin/python3"))
+    );
+}
+
+#[test]
+fn inactive_plugin_does_not_expand_runtime_paths() {
+    let data = r#"
+[plugins.win]
+when = { os = "windows" }
+runtimes = { python = { path = "$UNSET/python" } }
+"#;
+    let opts = LoadOptions::default();
+    let cfg = config_for(data, &opts, LINUX_X86_64, &[]).unwrap();
+    assert!(cfg.plugins().is_empty());
+    assert!(matches!(
+        config_for(data, &opts, WINDOWS_X86_64, &[]),
+        Err(Error::VariableExpansion { .. })
+    ));
+}
+
+#[test]
 fn empty_plugin_key_is_invalid() {
     let err = config("[plugins.\"\"]\n", &LoadOptions::default(), &[]).unwrap_err();
     assert!(matches!(err, Error::Invalid(_)), "unexpected: {err:?}");

@@ -244,11 +244,16 @@ fn resolve_plugins(
     raw_plugins
         .into_iter()
         .filter(|(_, p)| p.when.matches(host))
-        .map(|(k, p)| {
+        .map(|(k, mut p)| {
             let path = p
                 .path
                 .map(|p| expand::expand_path(&p, &var, home))
                 .transpose()?;
+            for binding in p.runtimes.values_mut() {
+                if let Binding::Path(rp) = binding {
+                    *rp = expand::expand_path(rp, &var, home)?;
+                }
+            }
             Ok((
                 k,
                 Plugin {
