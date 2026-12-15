@@ -10,6 +10,14 @@
       "managerFilePatterns": ["/^xtask/src/main\\.rs$/"],
       "matchStrings": ["\"--from=(?<depName>reuse)\\[[^\\]]*\\]==(?<currentValue>[^\"]+)\""],
       "datasourceTemplate": "pypi"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the version of Taplo that xtask installs with Cargo",
+      "managerFilePatterns": ["/^xtask/src/main\\.rs$/"],
+      "matchStrings": ["const TAPLO_VERSION: &str = \"(?<currentValue>[^\"]+)\""],
+      "depNameTemplate": "taplo-cli",
+      "datasourceTemplate": "crate"
     }
   ],
   "packageRules": [

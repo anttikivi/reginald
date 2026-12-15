@@ -9,6 +9,7 @@ use std::{
 use serde::Deserialize;
 
 const REUSE: &str = "--from=reuse[charset-normalizer]==6.3.0";
+const TAPLO_VERSION: &str = "0.10.0";
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -63,13 +64,18 @@ fn run() -> Result {
             }
             plugins(release, out_dir)
         }
-        Some("reuse") if it.next().is_none() => sh("uvx", &[REUSE, "reuse", "lint"]),
+        Some("reuse") if it.next().is_none() => {
+            sh(Command::new("uvx").args([REUSE, "reuse", "lint"]))
+        }
+        Some("taplo") => sh(Command::new(taplo()?).args(it)),
         _ => usage(),
     }
 }
 
 fn usage() -> ! {
-    eprintln!("usage: cargo xtask <plugins [--release] [--out-dir <DIR>] | reuse>");
+    eprintln!(
+        "usage: cargo xtask <plugins [--release] [--out-dir <DIR>] | reuse | taplo fmt [--check]>"
+    );
     process::exit(2)
 }
 
@@ -78,6 +84,32 @@ fn repo_root() -> PathBuf {
         .parent()
         .unwrap()
         .to_path_buf()
+}
+
+/// Cache the formatter by version without changing the user's Cargo
+/// installation.
+fn taplo() -> Result<PathBuf> {
+    let root = target_dir()?
+        .join("tools")
+        .join(format!("taplo-{TAPLO_VERSION}"));
+    let bin = root
+        .join("bin")
+        .join(format!("taplo{}", env::consts::EXE_SUFFIX));
+    if !bin.is_file() {
+        sh(cargo()
+            .args([
+                "install",
+                "taplo-cli",
+                "--version",
+                TAPLO_VERSION,
+                "--locked",
+                "--no-default-features",
+                "--debug",
+                "--root",
+            ])
+            .arg(root))?;
+    }
+    Ok(bin)
 }
 
 /// Builds the plugins and installs each into its own directory under `out_dir`
@@ -251,13 +283,11 @@ fn copy_dir(src: &Path, dst: &Path) -> Result {
     Ok(())
 }
 
-fn sh(prog: &str, args: &[&str]) -> Result {
-    eprintln!("+ {prog} {}", args.join(" "));
-    let status = Command::new(prog)
-        .args(args)
-        .current_dir(repo_root())
-        .status()?;
+fn sh(command: &mut Command) -> Result {
+    eprintln!("+ {command:?}");
+    let status = command.current_dir(repo_root()).status()?;
     if !status.success() {
+        let prog = command.get_program().to_string_lossy();
         return Err(format!("`{prog}` failed with {status}").into());
     }
     Ok(())
