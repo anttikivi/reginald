@@ -117,13 +117,13 @@ impl Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    Apply {
-        /// Only print the actions that would have run.
-        #[arg(short = 'n', long)]
-        dry_run: bool,
-    },
+    /// Apply the configuration.
+    Apply,
+    /// List the enabled plugins.
     #[command(aliases = ["ls"])]
     List,
+    /// Preview the changes that would be applied.
+    Plan,
 }
 
 fn parse_env<T>(
@@ -374,12 +374,10 @@ mod tests {
             matches!(cli(&["ls"]).command, Some(Command::List)),
             "`ls` alias should parse to Command::List"
         );
-        let apply = cli(&["apply", "-n", "-j", "4"]);
-        assert!(matches!(
-            apply.command,
-            Some(Command::Apply { dry_run: true })
-        ));
+        let apply = cli(&["apply", "-j", "4"]);
+        assert!(matches!(apply.command, Some(Command::Apply)));
         assert_eq!(apply.jobs, Some(4));
+        assert!(matches!(cli(&["plan"]).command, Some(Command::Plan)));
     }
 
     #[test]
@@ -400,7 +398,7 @@ mod tests {
 
     #[test]
     fn jobs_env_is_checked_for_every_subcommand() {
-        for command in ["apply", "list"] {
+        for command in ["apply", "list", "plan"] {
             let opts = load_options(&[command], &[("REGINALD_JOBS", "512")]).unwrap();
             assert_eq!(opts.jobs, Some(512));
             let overflow = format!("{}0", usize::MAX);

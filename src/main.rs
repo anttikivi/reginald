@@ -12,7 +12,7 @@ use std::{
 use clap::{CommandFactory, Parser};
 use reginald::{config, host::Host, plugin, version};
 use thiserror::Error;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 use crate::cli::{Cli, Command};
 
@@ -128,10 +128,10 @@ fn run() -> Result<(), Error> {
 
     debug!(version = version::PLUGIN_PROTOCOL, "plugin protocol");
 
-    if cli.command.is_none() {
+    let Some(command) = cli.command else {
         Cli::command().print_help().map_err(Error::Write)?;
         return Ok(());
-    }
+    };
 
     let config = config::load(
         &load_options,
@@ -154,25 +154,30 @@ fn run() -> Result<(), Error> {
 
     debug!(?plugins, "collected plugins");
 
-    if let Some(Command::List) = cli.command {
-        // TODO: Add option for output format.
-        if plugins.len() == 1 {
-            print_line("loaded 1 plugin")?;
-        } else {
-            print_line(format!("loaded {} plugins", plugins.len()))?;
+    match command {
+        Command::Apply => {
+            return Err(Error::Unimplemented("apply".into()));
         }
-        let mut s = String::new();
-        for plugin in plugins {
-            s.push_str(format!("{}\t{}", plugin.name(), plugin.path().display()).as_str());
-            if let Some(d) = plugin.description() {
-                s.push_str(format!("\t{d}").as_str());
+        Command::List => {
+            // TODO: Add option for output format.
+            if plugins.len() == 1 {
+                print_line("loaded 1 plugin")?;
+            } else {
+                print_line(format!("loaded {} plugins", plugins.len()))?;
             }
-            s.push('\n');
+            let mut s = String::new();
+            for plugin in plugins {
+                s.push_str(format!("{}\t{}", plugin.name(), plugin.path().display()).as_str());
+                if let Some(d) = plugin.description() {
+                    s.push_str(format!("\t{d}").as_str());
+                }
+                s.push('\n');
+            }
+            print(s)?;
         }
-        print(s)?;
-    } else {
-        error!("this subcommand is not implemented");
-        return Err(Error::Unimplemented("apply".to_owned()));
+        Command::Plan => {
+            return Err(Error::Unimplemented("plan".into()));
+        }
     }
 
     Ok(())
