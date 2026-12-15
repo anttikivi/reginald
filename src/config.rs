@@ -227,8 +227,10 @@ fn resolve_plugins(
     var: impl Fn(&str) -> Option<OsString>,
     home: &Path,
 ) -> Result<BTreeMap<String, Plugin>> {
-    if raw_plugins.contains_key("") {
-        return Err(Error::Invalid("empty plugin key".into()));
+    for key in raw_plugins.keys().chain(plugin_overrides.keys()) {
+        if !crate::is_valid_name(key) {
+            return Err(Error::Invalid(format!("invalid plugin name {key:?}")));
+        }
     }
 
     for (key, overrides) in plugin_overrides {
@@ -256,7 +258,12 @@ fn resolve_plugins(
                 .path
                 .map(|p| expand::expand_path(&p, &var, home))
                 .transpose()?;
-            for binding in p.runtimes.values_mut() {
+            for (name, binding) in &mut p.runtimes {
+                if !crate::is_valid_name(name) {
+                    return Err(Error::Invalid(format!(
+                        "plugin {k:?} has invalid capability {name:?} in runtimes"
+                    )));
+                }
                 if let Binding::Path(rp) = binding {
                     *rp = expand::expand_path(rp, &var, home)?;
                 }
@@ -304,6 +311,11 @@ fn resolve_resources(
         .into_iter()
         .filter(|(_, p)| p.when.matches(host))
         .map(|(k, r)| {
+            if let Some(name) = r.provides.iter().find(|name| !crate::is_valid_name(name)) {
+                return Err(Error::Invalid(format!(
+                    "resource {k:?} has invalid capability {name:?} in provides"
+                )));
+            }
             let params = expand::expand_params(r.params, var)
                 .map_err(|reason| Error::Invalid(format!("resource {k:?} params{reason}")))?;
             Ok((

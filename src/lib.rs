@@ -10,3 +10,10 @@ mod known_folder;
 
 pub use config::Config;
 pub use error::Error;
+
+/// Plugin names, resource type components, and capabilities share this syntax.
+fn is_valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}

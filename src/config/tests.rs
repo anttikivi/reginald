@@ -239,9 +239,66 @@ runtimes = { python = { path = "$UNSET/python" } }
 }
 
 #[test]
-fn empty_plugin_key_is_invalid() {
-    let err = config("[plugins.\"\"]\n", &LoadOptions::default(), &[]).unwrap_err();
-    assert!(matches!(err, Error::Invalid(_)), "unexpected: {err:?}");
+fn invalid_plugin_and_capability_names_are_rejected() {
+    for name in ["", "a.b", "two words", "a/b", "café"] {
+        for data in [
+            format!("[plugins.{name:?}]\nenable = false"),
+            format!("[[override.plugins.{name:?}]]"),
+            format!("[plugins.file.runtimes]\n{name:?} = {{ path = '/bin/tool' }}"),
+            format!("[resources.app]\ntype = 'file.link'\nprovides = [{name:?}]"),
+        ] {
+            let err = config(&data, &LoadOptions::default(), &[]).unwrap_err();
+            assert!(matches!(err, Error::Invalid(_)), "{data}: {err:?}");
+        }
+    }
+}
+
+#[test]
+fn resource_types_require_two_valid_names() {
+    for ty in [
+        "",
+        "file",
+        ".link",
+        "file.",
+        "a.b.c",
+        "bad name.link",
+        "file.ä",
+    ] {
+        for data in [
+            format!("[resources.app]\ntype = {ty:?}"),
+            format!(
+                "[resources.app]\ntype = 'file.link'\n[[override.resources.app]]\ntype = {ty:?}"
+            ),
+        ] {
+            let err = config(&data, &LoadOptions::default(), &[]).unwrap_err();
+            assert!(matches!(err, Error::Parse { .. }), "{data}: {err:?}");
+        }
+    }
+}
+
+#[test]
+fn overrides_cannot_introduce_invalid_capabilities() {
+    for data in [
+        "[plugins.file]\n[[override.plugins.file]]\nruntimes = { 'bad.name' = { resource = 'app' } }",
+        "[resources.app]\ntype = 'file.link'\n[[override.resources.app]]\nprovides = ['bad.name']",
+    ] {
+        let err = config(data, &LoadOptions::default(), &[]).unwrap_err();
+        assert!(err.to_string().contains("bad.name"), "{err}");
+    }
+}
+
+#[test]
+fn resource_names_and_references_allow_arbitrary_nonempty_strings() {
+    let data = r#"
+[plugins.File_2-x.runtimes]
+Tool_3-x = { resource = "my.app café" }
+
+[resources."my.app café"]
+type = "File_2-x.Install_3-y"
+provides = ["Tool_3-x"]
+"#;
+    let cfg = config(data, &LoadOptions::default(), &[]).unwrap();
+    assert!(cfg.resources().contains_key("my.app café"));
 }
 
 #[test]

@@ -4,12 +4,11 @@ use std::{
     marker::PhantomData,
     path::{Path, PathBuf},
     result,
-    str::FromStr,
 };
 
 use serde::{
     Deserialize, Deserializer,
-    de::{self, DeserializeOwned, IntoDeserializer, SeqAccess, Unexpected, Visitor},
+    de::{self, DeserializeOwned, IntoDeserializer, SeqAccess, Visitor},
 };
 use toml::Table;
 use tracing::{debug, level_filters::LevelFilter, trace};
@@ -116,7 +115,7 @@ pub(super) struct RawResource {
     pub(super) params: Table,
     #[serde(default)]
     pub(super) provides: Vec<String>,
-    #[serde(rename = "type", deserialize_with = "split_dot")]
+    #[serde(rename = "type", deserialize_with = "resource_type")]
     pub(super) ty: (String, String),
     #[serde(default)]
     pub(super) when: When,
@@ -205,7 +204,7 @@ pub(super) struct ResourceOverride {
     provides: Option<Vec<String>>,
     #[serde(default)]
     replace: Replace<ResourceField>,
-    #[serde(default, rename = "type", deserialize_with = "split_dot_option")]
+    #[serde(default, rename = "type", deserialize_with = "optional_resource_type")]
     ty: Option<(String, String)>,
     #[serde(default)]
     pub(super) when: When,
@@ -333,52 +332,23 @@ where
     d.deserialize_any(V).map(Some)
 }
 
-fn split_dot<'de, D, A, B>(d: D) -> result::Result<(A, B), D::Error>
-where
-    D: Deserializer<'de>,
-    A: FromStr,
-    A::Err: fmt::Display,
-    B: FromStr,
-    B::Err: fmt::Display,
-{
-    struct V<A, B>(PhantomData<(A, B)>);
-
-    impl<A, B> Visitor<'_> for V<A, B>
-    where
-        A: FromStr,
-        A::Err: fmt::Display,
-        B: FromStr,
-        B::Err: fmt::Display,
-    {
-        type Value = (A, B);
-
-        fn expecting(&self, f: &mut Formatter) -> fmt::Result {
-            f.write_str("a string containing exactly one '.'")
-        }
-
-        fn visit_str<E: de::Error>(self, v: &str) -> result::Result<Self::Value, E> {
-            let (a, b) = match v.split_once('.') {
-                Some((a, b)) if !b.contains('.') => (a, b),
-                _ => return Err(E::invalid_value(Unexpected::Str(v), &self)),
-            };
-            let a = a.parse().map_err(E::custom)?;
-            let b = b.parse().map_err(E::custom)?;
-            Ok((a, b))
-        }
-    }
-
-    d.deserialize_str(V(PhantomData))
+fn resource_type<'de, D: Deserializer<'de>>(d: D) -> result::Result<(String, String), D::Error> {
+    let value = String::deserialize(d)?;
+    let Some((plugin, ty)) = value
+        .split_once('.')
+        .filter(|(p, t)| crate::is_valid_name(p) && crate::is_valid_name(t))
+    else {
+        return Err(de::Error::custom(format!(
+            "invalid resource type {value:?}, expected <plugin>.<type> with ASCII letters, digits, '-' or '_' in each name"
+        )));
+    };
+    Ok((plugin.to_owned(), ty.to_owned()))
 }
 
-fn split_dot_option<'de, D, A, B>(d: D) -> result::Result<Option<(A, B)>, D::Error>
-where
-    D: Deserializer<'de>,
-    A: FromStr,
-    A::Err: fmt::Display,
-    B: FromStr,
-    B::Err: fmt::Display,
-{
-    split_dot(d).map(Some)
+fn optional_resource_type<'de, D: Deserializer<'de>>(
+    d: D,
+) -> result::Result<Option<(String, String)>, D::Error> {
+    resource_type(d).map(Some)
 }
 
 #[cfg(test)]

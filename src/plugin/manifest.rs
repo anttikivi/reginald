@@ -75,7 +75,7 @@ impl Manifest {
     }
 
     fn validate(&self) -> result::Result<(), String> {
-        if !is_valid_name(&self.name) {
+        if !crate::is_valid_name(&self.name) {
             return Err(format!("invalid plugin name \"{}\"", self.name));
         }
 
@@ -94,7 +94,7 @@ impl Manifest {
         }
 
         for (i, cap) in self.requires.iter().enumerate() {
-            if !is_valid_name(cap) {
+            if !crate::is_valid_name(cap) {
                 return Err(format!("invalid required capability name \"{cap}\""));
             }
 
@@ -117,12 +117,12 @@ impl Manifest {
         resource_type: &str,
         resource: &Resource,
     ) -> result::Result<(), String> {
-        if !is_valid_name(resource_type) {
+        if !crate::is_valid_name(resource_type) {
             return Err(format!("invalid resource type name \"{resource_type}\""));
         }
 
         for (i, cap) in resource.provides.iter().enumerate() {
-            if !is_valid_name(cap) {
+            if !crate::is_valid_name(cap) {
                 return Err(format!(
                     "invalid provided capability name \"{cap}\" in resource \"{resource_type}\""
                 ));
@@ -227,7 +227,7 @@ pub(super) fn collect(
     let mut found = Vec::new();
 
     for (key, value) in plugins {
-        if !is_valid_name(key) {
+        if !crate::is_valid_name(key) {
             return Err(Error::Name(key.clone()));
         }
 
@@ -245,12 +245,6 @@ pub(super) fn collect(
     }
 
     Ok(found)
-}
-
-pub(super) fn is_valid_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn search(

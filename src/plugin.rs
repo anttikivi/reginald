@@ -83,7 +83,7 @@ impl Program {
         }
 
         if let Some(cap) = s.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            if !manifest::is_valid_name(cap) {
+            if !crate::is_valid_name(cap) {
                 return Err(format!("invalid command \"{s}\""));
             }
 
