@@ -175,8 +175,9 @@ pub struct LoadOptions {
 ///
 /// # Errors
 ///
-/// Returns an error if the config file cannot be found, read, or parsed, or if
-/// environment variable or tilde expansion fails.
+/// Returns an error if the config file cannot be found, read, or parsed, if
+/// expansion fails, or if an enabled resource depends on an undefined resource
+/// or one excluded on this host.
 pub fn load(
     opts: &LoadOptions,
     host: Host,
@@ -307,9 +308,33 @@ fn resolve_resources(
         }
     }
 
+    for (name, rr) in &raw_resources {
+        if !rr.when.matches(host) || !rr.enable {
+            continue;
+        }
+
+        for dependency in &rr.depends_on {
+            match raw_resources.get(dependency) {
+                Some(target) if target.when.matches(host) => {}
+                Some(_) => {
+                    return Err(Error::Invalid(format!(
+                        "resource {name:?} depends on {dependency:?}, which is excluded by `when` on {} ({})",
+                        host.os(),
+                        host.arch()
+                    )));
+                }
+                None => {
+                    return Err(Error::Invalid(format!(
+                        "resource {name:?} depends on undefined resource {dependency:?}"
+                    )));
+                }
+            }
+        }
+    }
+
     raw_resources
         .into_iter()
-        .filter(|(_, p)| p.when.matches(host))
+        .filter(|(_, r)| r.when.matches(host))
         .map(|(k, r)| {
             if let Some(name) = r.provides.iter().find(|name| !crate::is_valid_name(name)) {
                 return Err(Error::Invalid(format!(

@@ -604,6 +604,12 @@ params = {{ items = [0, {{ key = {value} }}] }}
 #[test]
 fn resources_filter_by_host_and_apply_overrides() {
     let data = r#"
+[resources.a]
+type = "file.copy"
+
+[resources.b]
+type = "file.copy"
+
 [resources.app]
 type = "file.link"
 depends-on = ["a"]
@@ -626,13 +632,98 @@ when = { os = "linux" }
 type = "file.link"
 "#;
     let linux = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
-    assert_eq!(linux.resources().len(), 1);
+    assert_eq!(linux.resources().len(), 3);
+    assert!(!linux.resources().contains_key("mac-only"));
     let app = &linux.resources()["app"];
     assert_eq!(app.ty, ("file".to_owned(), "copy".to_owned()));
     assert_eq!(app.depends_on, ["a", "b"]);
     assert_eq!(app.provides, ["p1", "p2"]);
     assert_eq!(app.params["k1"].as_str(), Some("v1"));
     assert_eq!(app.params["k2"].as_str(), Some("v2"));
+}
+
+#[test]
+fn dependencies_on_excluded_resources_are_errors() {
+    let data = r#"
+[resources.app]
+type = "file.link"
+depends-on = ["mac-only"]
+
+[resources.mac-only]
+type = "file.copy"
+when = { os = "macos" }
+"#;
+    let opts = LoadOptions::default();
+    let err = config_for(data, &opts, LINUX_X86_64, &[]).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)));
+    let message = err.to_string();
+    assert!(
+        message.contains(r#"resource "app" depends on "mac-only""#),
+        "{message}"
+    );
+    assert!(
+        message.contains("excluded by `when` on linux (x86_64)"),
+        "{message}"
+    );
+
+    let mac = config_for(data, &opts, MACOS_AARCH64, &[]).unwrap();
+    assert_eq!(mac.resources()["app"].depends_on, ["mac-only"]);
+}
+
+#[test]
+fn dependencies_on_undefined_resources_are_errors() {
+    let data = r#"
+[resources.app]
+type = "file.link"
+depends-on = ["missing"]
+"#;
+    let err = config(data, &LoadOptions::default(), &[]).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)));
+    assert!(
+        err.to_string()
+            .contains(r#"resource "app" depends on undefined resource "missing""#),
+        "{err}"
+    );
+}
+
+#[test]
+fn disabled_targets_are_allowed_and_inactive_dependents_are_not_checked() {
+    let data = r#"
+[resources.app]
+type = "file.link"
+depends-on = ["disabled"]
+
+[resources.disabled]
+type = "file.copy"
+enable = false
+depends-on = ["missing"]
+
+[resources.mac-only]
+type = "file.copy"
+when = { os = "macos" }
+depends-on = ["missing"]
+"#;
+    let cfg = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
+    assert_eq!(cfg.resources()["app"].depends_on, ["disabled"]);
+}
+
+#[test]
+fn only_the_final_dependency_list_is_validated() {
+    let data = r#"
+[resources.app]
+type = "file.link"
+depends-on = ["missing"]
+
+[[override.resources.app]]
+replace = "depends-on"
+depends-on = []
+"#;
+    let cfg = config(data, &LoadOptions::default(), &[]).unwrap();
+    assert_eq!(cfg.resources()["app"].depends_on, Vec::<String>::new());
+
+    let data = format!("{data}\n[[override.resources.app]]\ndepends-on = ['other']");
+    let err = config(&data, &LoadOptions::default(), &[]).unwrap_err();
+    assert!(err.to_string().contains("other"), "{err}");
 }
 
 #[test]

@@ -195,7 +195,7 @@ symbolic = true
 | ------------ | -------- | ---------- | ---------------------------------------------------------------------------------------------- |
 | `type`       | string   | (required) | `<plugin>.<type>`. Selects the plugin and resource type.                                       |
 | `params`     | table    | `{}`       | Desired state passed through to the plugin.                                                    |
-| `depends-on` | string[] | `[]`       | Resources that must finish before this one runs.                                               |
+| `depends-on` | string[] | `[]`       | Resources that must succeed before this one runs.                                              |
 | `provides`   | string[] | `[]`       | Extra capabilities this resource provides beyond those declared by its type.                   |
 | `enable`     | boolean  | `true`     | Set to `false` to disable the resource; see [enabling and disabling](#enabling-and-disabling). |
 | `when`       | table    |            | Hosts this entry applies to; see [host conditions](#host-conditions).                          |
@@ -233,9 +233,32 @@ order.
 Plugins can also introduce implicit dependencies through their
 [runtimes](#runtimes).
 
-Depending on an undefined resource or creating a dependency cycle is an error.
-For dependencies on disabled resources or resources excluded by `when`, see
-[enabling and disabling](#enabling-and-disabling).
+After applying [overrides](#overrides), Reginald checks the dependencies of each
+enabled resource on the current host. If a dependency is undefined or its
+[`when` condition](#host-conditions) excludes this host, Reginald rejects the
+configuration before starting any plugins. Dependency cycles are also errors. If
+a dependency is [disabled](#enabling-and-disabling), Reginald skips the
+dependent resource and reports why.
+
+If both resources apply to the same hosts, give them the same `when` condition.
+If only the prerequisite is platform-specific, add the dependency in an
+override. In this example, the backup runs on every host. On macOS it waits for
+Reginald to clone the shortcuts repository into the backup directory.
+
+```toml
+[resources.shortcuts]
+type = "git.clone"
+when = { os = "macos" }
+params = { url = "https://example.com/shortcuts.git", path = "~/Documents/shortcuts" }
+
+[resources.nightly-backup]
+type = "backup.job"
+params = { source = "~/Documents", schedule = "daily" }
+
+[[override.resources.nightly-backup]]
+when = { os = "macos" }
+depends-on = ["shortcuts"]
+```
 
 ### `provides`
 
@@ -331,10 +354,9 @@ type = "macos.rosetta"
 when = { os = "macos", arch = "aarch64" }
 ```
 
-If an entry's `when` condition does not match the current host, it is dropped
-before anything else happens, as if it were not in the file. Its paths and
-variables are not expanded either, so referencing an environment variable that
-only exists on another OS will not cause an error.
+If an entry's `when` condition does not match the current host, Reginald
+excludes it and skips expansion of its paths and variables. An enabled resource
+cannot [depend](#depends-on) on an excluded one.
 
 ## Overrides
 
@@ -407,13 +429,13 @@ different semantics. An entry excluded by `when` is treated as if it does not
 exist on that host; a disabled entry still exists in the configuration, it is
 just not used.
 
-| Situation                                                                 | Result                                  |
-| ------------------------------------------------------------------------- | --------------------------------------- |
-| `depends-on` names a resource excluded by `when` on this host             | The dependency is ignored on this host. |
-| `depends-on` names a disabled resource                                    | The dependent is skipped and reported.  |
-| A resource's plugin is disabled                                           | The resource is skipped and reported.   |
-| A resource's plugin is not declared or is excluded by `when` on this host | Error.                                  |
-| A runtime binding points to a disabled or excluded resource               | Error.                                  |
+| Situation                                                                 | Result                                 |
+| ------------------------------------------------------------------------- | -------------------------------------- |
+| `depends-on` names a resource excluded by `when` on this host             | Error.                                 |
+| `depends-on` names a disabled resource                                    | The dependent is skipped and reported. |
+| A resource's plugin is disabled                                           | The resource is skipped and reported.  |
+| A resource's plugin is not declared or is excluded by `when` on this host | Error.                                 |
+| A runtime binding points to a disabled or excluded resource               | Error.                                 |
 
 Reginald does not look up disabled plugins on disk so their manifests do not
 need to exist.
