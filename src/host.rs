@@ -66,6 +66,12 @@ impl Default for Host {
     }
 }
 
+impl Display for Host {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", self.arch, self.os)
+    }
+}
+
 /// The processor architecture of a [`Host`].
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Arch {

@@ -662,7 +662,7 @@ when = { os = "macos" }
         "{message}"
     );
     assert!(
-        message.contains("excluded by `when` on linux (x86_64)"),
+        message.contains("excluded by `when` on x86_64-linux"),
         "{message}"
     );
 

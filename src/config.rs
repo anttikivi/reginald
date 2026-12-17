@@ -318,9 +318,7 @@ fn resolve_resources(
                 Some(target) if target.when.matches(host) => {}
                 Some(_) => {
                     return Err(Error::Invalid(format!(
-                        "resource {name:?} depends on {dependency:?}, which is excluded by `when` on {} ({})",
-                        host.os(),
-                        host.arch()
+                        "resource {name:?} depends on {dependency:?}, which is excluded by `when` on {host}"
                     )));
                 }
                 None => {
