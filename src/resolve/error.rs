@@ -1,4 +1,4 @@
-use std::result;
+use std::{fmt::Write, result};
 
 use thiserror::Error;
 
@@ -19,6 +19,10 @@ pub enum Error {
         capability: String,
         providers: Vec<String>,
     },
+    /// Error for resources that depend on each other in a cycle. `steps` has a
+    /// description of each dependency in the cycle, in order.
+    #[error("dependency cycle:{}", step_list(.steps))]
+    Cycle { steps: Vec<String> },
     /// Error for a resource whose plugin is excluded by `when` on this host.
     #[error("resource {resource:?} uses plugin {plugin:?}, which is excluded by `when` on {host}")]
     ExcludedPlugin {
@@ -105,4 +109,11 @@ fn type_list(types: &[String]) -> String {
     } else {
         types.join(", ")
     }
+}
+
+fn step_list(steps: &[String]) -> String {
+    steps.iter().fold(String::new(), |mut out, step| {
+        let _ = write!(out, "\n  {step}");
+        out
+    })
 }

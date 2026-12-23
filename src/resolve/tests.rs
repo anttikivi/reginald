@@ -1,4 +1,4 @@
-use std::{ffi::OsString, fs, path::Path};
+use std::{ffi::OsString, fmt::Write, fs, path::Path};
 
 use tempfile::TempDir;
 
@@ -499,38 +499,161 @@ type = "off.link"
     );
 }
 
+fn assert_cycle(data: &str, steps: &[&str]) {
+    let err = resolve_error(data);
+    let Error::Cycle { steps: actual } = &err else {
+        panic!("unexpected for {data}: {err:?}");
+    };
+    assert_eq!(actual, steps, "{data}");
+}
+
+/// Returns a config with a `file.link` resource for each name and its
+/// dependencies.
+fn links(resources: &[(&str, &[&str])]) -> String {
+    let mut data = "[plugins.file]\n".to_owned();
+    for (name, depends_on) in resources {
+        let _ = writeln!(
+            data,
+            "[resources.{name}]\ntype = 'file.link'\ndepends-on = {depends_on:?}"
+        );
+    }
+    data
+}
+
 #[test]
-fn propagation_terminates_with_cycles() {
-    assert_skips(
+fn dependency_cycles_are_errors() {
+    assert_cycle(&links(&[("a", &["a"])]), &[r#""a" depends on "a""#]);
+
+    // Only the resources in the cycle are reported.
+    let data = links(&[
+        ("a", &["ok", "b"]),
+        ("b", &["ok", "c"]),
+        ("c", &["d"]),
+        ("d", &["ok", "b"]),
+        ("ok", &[]),
+    ]);
+    assert_cycle(
+        &data,
+        &[
+            r#""b" depends on "c""#,
+            r#""c" depends on "d""#,
+            r#""d" depends on "b""#,
+        ],
+    );
+    assert_eq!(
+        resolve_error(&data).to_string(),
+        r#"dependency cycle:
+  "b" depends on "c"
+  "c" depends on "d"
+  "d" depends on "b""#
+    );
+}
+
+#[test]
+fn shared_dependencies_are_not_cycles() {
+    let data = links(&[
+        ("a", &["b", "c", "d"]),
+        ("b", &["d"]),
+        ("c", &["b", "d"]),
+        ("d", &[]),
+    ]);
+    assert_skips(&data, &[("a", None), ("b", None), ("c", None), ("d", None)]);
+}
+
+#[test]
+fn long_dependency_chains_do_not_overflow_the_stack() {
+    const COUNT: usize = 20_000;
+    let names: Vec<_> = (0..=COUNT).map(|i| format!("r{i:05}")).collect();
+    let dependencies: Vec<_> = names.iter().skip(1).map(|n| [n.as_str()]).collect();
+    let mut resources: Vec<(&str, &[&str])> = names
+        .iter()
+        .zip(&dependencies)
+        .map(|(name, d)| (name.as_str(), d.as_slice()))
+        .collect();
+    resources.push((&names[COUNT], &[]));
+
+    with_config(&links(&resources), |config, plugins| {
+        assert!(
+            resolve(config, plugins, no_env).is_ok(),
+            "chain should resolve"
+        );
+    });
+}
+
+#[test]
+fn cycles_through_runtimes_are_errors() {
+    // The provider depends on a resource that needs it.
+    assert_cycle(
         r#"
+[plugins.backup]
 [plugins.file]
+[plugins.python]
 
-[resources.a]
-type = "file.link"
-depends-on = ["b"]
+[resources.job]
+type = "backup.job"
 
-[resources.b]
+[resources.link]
 type = "file.link"
-depends-on = ["a", "off"]
+depends-on = ["job"]
 
-[resources.off]
-type = "file.link"
-enable = false
-
-[resources.x]
-type = "file.link"
-depends-on = ["y"]
-
-[resources.y]
-type = "file.link"
-depends-on = ["x"]
+[resources.py]
+type = "python.install"
+depends-on = ["link"]
 "#,
         &[
+            r#""job" needs runtime "python" from "py""#,
+            r#""py" depends on "link""#,
+            r#""link" depends on "job""#,
+        ],
+    );
+
+    // The plugins `backup` and `web` need a runtime that depends on the other.
+    assert_cycle(
+        r#"
+[plugins.backup]
+[plugins.file]
+[plugins.web.runtimes]
+python = { path = "/bin/python3" }
+
+[resources.job]
+type = "backup.job"
+provides = ["node"]
+
+[resources.link]
+type = "file.link"
+depends-on = ["site"]
+provides = ["python"]
+
+[resources.site]
+type = "web.site"
+"#,
+        &[
+            r#""job" needs runtime "python" from "link""#,
+            r#""link" depends on "site""#,
+            r#""site" needs runtime "node" from "job""#,
+        ],
+    );
+}
+
+#[test]
+fn cycles_are_found_even_if_the_resources_are_skipped() {
+    let skipped = links(&[("a", &["b"]), ("b", &["off", "a"]), ("off", &[])]) + "enable = false";
+    let steps = [r#""a" depends on "b""#, r#""b" depends on "a""#];
+    assert_cycle(&skipped, &steps);
+
+    let plugin_off = links(&[("a", &["b"]), ("b", &["a"])])
+        .replace("[plugins.file]", "[plugins.file]\nenable = false");
+    assert_cycle(&plugin_off, &steps);
+}
+
+#[test]
+fn disabled_resources_break_cycles() {
+    let data = links(&[("a", &["b"]), ("b", &["a"])]) + "enable = false";
+    assert_skips(
+        &data,
+        &[
             ("a", Some(SkipReason::Dependency("b"))),
-            ("b", Some(SkipReason::Dependency("off"))),
-            ("off", Some(SkipReason::Disabled)),
-            ("x", None),
-            ("y", None),
+            ("b", Some(SkipReason::Disabled)),
         ],
     );
 }

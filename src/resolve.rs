@@ -1,13 +1,14 @@
 //! Resolves the resources in the config against the collected plugins.
 
 mod error;
+mod graph;
 #[cfg(test)]
 mod tests;
 
 pub use error::Error;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     ffi::OsString,
     fmt::{self, Display, Formatter},
     path::PathBuf,
@@ -21,6 +22,7 @@ use crate::{
     plugin::Plugin,
 };
 use error::Result;
+use graph::Graph;
 
 /// The resources and runtimes of a config after they have been resolved.
 #[derive(Debug)]
@@ -137,16 +139,6 @@ impl Display for SkipReason<'_> {
     }
 }
 
-/// An enabled resource whose plugin is enabled too.
-struct Enabled<'a> {
-    config: &'a config::Resource,
-    /// The names of the dependencies and the reasons to skip this resource if
-    /// they are skipped.
-    dependencies: Vec<(&'a str, SkipReason<'a>)>,
-    name: &'a str,
-    plugin: &'a Plugin,
-}
-
 /// Resolves the type of every enabled resource and the runtimes of the plugins
 /// that handle them, finds the resources that are known to be skipped, and
 /// expands the parameters of the rest. The result has every resource in
@@ -166,10 +158,10 @@ struct Enabled<'a> {
 /// Returns an error if the plugin of an enabled resource is not declared in
 /// `config`, is excluded by `when` on this host, was not loaded in `plugins`,
 /// or does not have the resource's type, if a resource provides a capability
-/// required by its own plugin, if a runtime of a plugin that handles
-/// an enabled resource cannot be resolved, or if the parameters of a resource
-/// that is not skipped cannot be expanded. The type cannot be checked if the
-/// plugin is disabled.
+/// required by its own plugin, if a runtime of a plugin that handles an enabled
+/// resource cannot be resolved, if enabled resources depend on each other in a
+/// cycle, or if the parameters of a resource that is not skipped cannot be
+/// expanded. The type cannot be checked if the plugin is disabled.
 pub fn resolve<'a>(
     config: &'a Config,
     plugins: &'a [Plugin],
@@ -187,6 +179,7 @@ pub fn resolve<'a>(
         })
         .collect();
     let mut used = Vec::new();
+    let mut graph = Graph::default();
     let mut skips = BTreeMap::new();
 
     for (name, resource) in config.resources() {
@@ -200,6 +193,7 @@ pub fn resolve<'a>(
             used.push((name, resource, plugin));
         } else {
             skips.insert(name, SkipReason::PluginDisabled(resource.ty().0));
+            graph.insert(name, resource, &BTreeMap::new());
         }
     }
 
@@ -207,45 +201,39 @@ pub fn resolve<'a>(
     debug!(?providers, "collected capability providers");
 
     let mut runtimes = BTreeMap::new();
-    let mut enabled = Vec::new();
-    for (name, resource, plugin) in used {
+    for &(name, resource, plugin) in &used {
         let plugin_runtimes = match runtimes.entry(plugin.name()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(resolve_runtimes(
                 plugin, config, &plugins, &providers, &var,
             )?),
         };
-        enabled.push(Enabled {
-            config: resource,
-            dependencies: dependencies(resource, plugin_runtimes).collect(),
-            name,
-            plugin,
-        });
+        graph.insert(name, resource, plugin_runtimes);
     }
     debug!(?runtimes, "resolved runtimes");
 
-    propagate_skips(&enabled, &mut skips);
+    graph.check_cycles()?;
+    graph.propagate_skips(&mut skips);
 
     let mut resources = BTreeMap::new();
-    for resource in enabled {
-        if skips.contains_key(resource.name) {
+    for (name, resource, plugin) in used {
+        if skips.contains_key(name) {
             continue;
         }
         let params = resource
-            .config
             .expand_params(&var)
             .map_err(|reason| Error::Params {
-                resource: resource.name.to_owned(),
+                resource: name.to_owned(),
                 reason,
             })?;
         let runnable = Runnable {
-            config: resource.config,
-            dependencies: resource.dependencies.iter().map(|(d, _)| *d).collect(),
+            config: resource,
+            dependencies: graph.dependencies(name).iter().map(|d| d.name).collect(),
             params,
-            plugin: resource.plugin,
-            provides: provided_capabilities(resource.config, Some(resource.plugin)),
+            plugin,
+            provides: provided_capabilities(resource, Some(plugin)),
         };
-        resources.insert(resource.name, Resource::Runnable(runnable));
+        resources.insert(name, Resource::Runnable(runnable));
     }
 
     for (name, reason) in &skips {
@@ -465,58 +453,4 @@ fn is_unchecked(resource: &str, config: &Config, plugins: &BTreeMap<&str, &Plugi
         .resources()
         .get(resource)
         .is_some_and(|r| r.enable() && !plugins.contains_key(r.ty().0))
-}
-
-/// Returns the resources that `resource` depends on, each with the reason to
-/// skip `resource` if that dependency is skipped. The explicit dependencies come
-/// first, followed by the ones that provide a runtime for its plugin.
-fn dependencies<'a>(
-    resource: &'a config::Resource,
-    runtimes: &BTreeMap<&'a str, Runtime<'a>>,
-) -> impl Iterator<Item = (&'a str, SkipReason<'a>)> {
-    let explicit = resource
-        .depends_on()
-        .iter()
-        .map(|name| (name.as_str(), SkipReason::Dependency(name)));
-    let implicit = runtimes
-        .iter()
-        .filter_map(|(&capability, runtime)| match *runtime {
-            Runtime::Path(_) => None,
-            Runtime::Resource(provider) => Some((
-                provider,
-                SkipReason::Runtime {
-                    capability,
-                    resource: provider,
-                },
-            )),
-        });
-    explicit.chain(implicit)
-}
-
-/// Adds every resource in `enabled` that directly or transitively depends on one
-/// in `skips`.
-///
-/// The search is breadth-first, so each added reason points one step closer to
-/// the nearest resource that was in `skips` to begin with. Dependency cycles do
-/// not affect it.
-fn propagate_skips<'a>(enabled: &[Enabled<'a>], skips: &mut BTreeMap<&'a str, SkipReason<'a>>) {
-    let mut dependents: BTreeMap<&str, Vec<_>> = BTreeMap::new();
-    for resource in enabled {
-        for (dependency, reason) in &resource.dependencies {
-            dependents
-                .entry(dependency)
-                .or_default()
-                .push((resource.name, *reason));
-        }
-    }
-
-    let mut queue: VecDeque<&str> = skips.keys().copied().collect();
-    while let Some(name) = queue.pop_front() {
-        for &(dependent, reason) in dependents.get(name).into_iter().flatten() {
-            if let Entry::Vacant(entry) = skips.entry(dependent) {
-                entry.insert(reason);
-                queue.push_back(dependent);
-            }
-        }
-    }
 }

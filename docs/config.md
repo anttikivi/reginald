@@ -258,10 +258,13 @@ Plugins can also introduce implicit dependencies through their
 After applying [overrides](#overrides), Reginald checks the dependencies of each
 enabled resource on the current host. If a dependency is undefined or its
 [`when` condition](#host-conditions) excludes this host, Reginald rejects the
-configuration before starting any plugins. Dependency cycles are also errors. If
-a dependency is [disabled](#enabling-and-disabling) or skipped for another known
-reason, Reginald skips the dependent resource and reports why. This continues
-through the whole chain of dependents.
+configuration before starting any plugins. Dependency cycles are also errors,
+including ones that go through [runtimes](#runtimes) or through resources that
+would be skipped. A disabled resource cannot be a part of a cycle because its
+own dependencies are not used. If a dependency is
+[disabled](#enabling-and-disabling) or skipped for another known reason,
+Reginald skips the dependent resource and reports why. This continues through
+the whole chain of dependents.
 
 If both resources apply to the same hosts, give them the same `when` condition.
 If only the prerequisite is platform-specific, add the dependency in an
