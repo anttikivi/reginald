@@ -1,4 +1,4 @@
-use std::{path::PathBuf, result};
+use std::{io, path::PathBuf, result};
 
 use thiserror::Error;
 
@@ -16,6 +16,12 @@ pub enum Error {
     PluginNotFound {
         name: String,
         searched: Vec<PathBuf>,
+    },
+    #[error("failed to read manifest at {}", .path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
     },
     #[error("plugin \"{name}\" does not support {os}")]
     UnsupportedOs { name: String, os: Os },

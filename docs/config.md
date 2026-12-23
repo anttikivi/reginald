@@ -178,7 +178,11 @@ path = "~/src/reginald-python"
 Without `path`, Reginald searches each directory in
 [`plugin-path`](#plugin-path) for `<name>/plugin.toml` and uses the first match.
 With `path`, it looks for `plugin.toml` directly inside that directory instead.
-`~` and environment variables in `path` are [expanded](#variable-expansion).
+Directories where the file does not exist are skipped, but a file that exists
+and cannot be read, or whose existence cannot be determined, for example because
+of insufficient permissions, is an error. Reginald does not fall back to a later
+directory in that case. `~` and environment variables in `path` are
+[expanded](#variable-expansion).
 
 The `name` field in the plugin's manifest must match its key under `plugins`.
 

@@ -175,7 +175,7 @@ impl Program {
 /// # Errors
 ///
 /// Returns an error if a plugin name is invalid, a plugin cannot be found in
-/// `search_path`, or its manifest is missing, invalid, or has an invalid
+/// `search_path`, or its manifest cannot be read, is invalid, or has an invalid
 /// command.
 pub fn collect(
     plugins: &BTreeMap<String, config::Plugin>,
@@ -212,7 +212,8 @@ fn windows_exe_candidate(path: &Path) -> Option<PathBuf> {
 /// The check resolves the longest part of `full` that exists, so it catches a
 /// linked directory even if the program in it does not exist yet. If
 /// `plugin_dir` does not exist, there is nothing to resolve and the check
-/// passes. Whether the program exists is checked when the plugin is started.
+/// passes. If it cannot be determined whether a part exists, the check fails.
+/// Whether the program exists is checked when the plugin is started.
 fn check_inside(full: &Path, plugin_dir: &Path) -> result::Result<(), String> {
     let root = match plugin_dir.canonicalize() {
         Ok(root) => root,
@@ -221,13 +222,12 @@ fn check_inside(full: &Path, plugin_dir: &Path) -> result::Result<(), String> {
     };
 
     for path in full.ancestors() {
-        if path.symlink_metadata().is_err() {
-            continue;
+        let real = match path.symlink_metadata() {
+            Ok(_) => path.canonicalize(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => Err(e),
         }
-
-        let real = path
-            .canonicalize()
-            .map_err(|e| format!("cannot be resolved: {e}"))?;
+        .map_err(|e| format!("cannot be resolved: {e}"))?;
 
         if !real.starts_with(&root) {
             return Err(format!(

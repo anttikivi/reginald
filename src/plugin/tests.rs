@@ -224,6 +224,22 @@ fn program_rejects_local_commands_that_leave_the_plugin_directory_through_links(
 }
 
 #[test]
+fn program_rejects_local_commands_that_cannot_be_looked_up() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("regular"), "").unwrap();
+
+    let mut bad = vec!["./bin\0tool".to_owned()];
+    if cfg!(unix) {
+        bad.push("./regular/tool".to_owned());
+        bad.push(format!("./{}", "a".repeat(300)));
+    }
+    for cmd in bad {
+        let err = Program::new(&cmd, &[], dir.path()).unwrap_err();
+        assert!(err.contains("cannot be resolved"), "{cmd:?}: {err}");
+    }
+}
+
+#[test]
 fn collect_rejects_invalid_plugin_names() {
     for bad in ["", "a/b", "a.b", "a b", "café"] {
         let plugins = BTreeMap::from([(bad.to_owned(), plugin_cfg(None))]);
@@ -284,6 +300,91 @@ fn collect_searches_paths_in_order_of_precedence() {
         found[0].program,
         Program::Local(first.join("my_plugin-1").join("first-bin"))
     );
+}
+
+#[test]
+fn collect_skips_candidates_that_cannot_contain_a_manifest() {
+    let dir = TempDir::new().unwrap();
+    let empty = dir.path().join("empty");
+    let with_file = dir.path().join("with-file");
+    let file = dir.path().join("regular");
+    let last = dir.path().join("last");
+    fs::create_dir_all(empty.join("file")).unwrap();
+    fs::create_dir_all(&with_file).unwrap();
+    fs::write(with_file.join("file"), "").unwrap();
+    fs::write(&file, "").unwrap();
+    write_manifest(&last.join("file"), &valid_manifest("file", "./file", None));
+
+    let plugins = BTreeMap::from([("file".to_owned(), plugin_cfg(None))]);
+    let found = collect(&plugins, &[empty, with_file, file, last.clone()], HOST).unwrap();
+    assert_eq!(found[0].path, last.join("file"));
+}
+
+#[test]
+fn collect_rejects_manifest_that_is_not_a_file() {
+    let dir = TempDir::new().unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    let bad = first.join("file").join(MANIFEST_FILE_NAME);
+    fs::create_dir_all(&bad).unwrap();
+    write_manifest(
+        &second.join("file"),
+        &valid_manifest("file", "./file", None),
+    );
+
+    let plugins = BTreeMap::from([("file".to_owned(), plugin_cfg(None))]);
+    match collect(&plugins, &[first, second], HOST) {
+        Err(Error::Manifest { path, .. }) => assert_eq!(path, bad),
+        r => panic!("unexpected result: {r:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_does_not_fall_back_when_a_lookup_fails() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = TempDir::new().unwrap();
+    let last = dir.path().join("last");
+    write_manifest(&last.join("file"), &valid_manifest("file", "./file", None));
+
+    let check = |first: &Path| {
+        let bad_dir = first.join("file");
+        for (cfg, search_path) in [
+            (plugin_cfg(None), vec![first.to_path_buf(), last.clone()]),
+            (plugin_cfg(Some(bad_dir.clone())), vec![last.clone()]),
+        ] {
+            let plugins = BTreeMap::from([("file".to_owned(), cfg)]);
+            match collect(&plugins, &search_path, HOST) {
+                Err(Error::Read { path, .. }) => {
+                    assert_eq!(path, bad_dir.join(MANIFEST_FILE_NAME));
+                }
+                r => panic!("unexpected result for {}: {r:?}", first.display()),
+            }
+        }
+    };
+
+    let manifest_loop = dir.path().join("manifest-loop");
+    fs::create_dir_all(manifest_loop.join("file")).unwrap();
+    let link = manifest_loop.join("file").join(MANIFEST_FILE_NAME);
+    symlink(&link, &link).unwrap();
+    check(&manifest_loop);
+
+    let dir_loop = dir.path().join("dir-loop");
+    fs::create_dir_all(&dir_loop).unwrap();
+    symlink(dir_loop.join("file"), dir_loop.join("file")).unwrap();
+    check(&dir_loop);
+
+    let locked = dir.path().join("locked");
+    let locked_plugin = locked.join("file");
+    write_manifest(&locked_plugin, &valid_manifest("file", "./file", None));
+    fs::set_permissions(&locked_plugin, fs::Permissions::from_mode(0o000)).unwrap();
+    // Permissions are not enforced when running as root.
+    if fs::metadata(locked_plugin.join(MANIFEST_FILE_NAME)).is_err() {
+        check(&locked);
+    }
+    // Let `TempDir` remove the directory.
+    fs::set_permissions(&locked_plugin, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]

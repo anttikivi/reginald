@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     result,
 };
@@ -48,13 +49,14 @@ pub(super) struct Manifest {
 
 impl Manifest {
     pub(super) fn new(manifest_path: &Path) -> Result<Self> {
-        fs::read_to_string(manifest_path)
-            .map_err(|e| e.to_string())
-            .and_then(|data| Self::parse(&data))
-            .map_err(|reason| Error::Manifest {
-                path: manifest_path.to_path_buf(),
-                reason,
-            })
+        let data = fs::read_to_string(manifest_path).map_err(|source| Error::Read {
+            path: manifest_path.to_path_buf(),
+            source,
+        })?;
+        Self::parse(&data).map_err(|reason| Error::Manifest {
+            path: manifest_path.to_path_buf(),
+            reason,
+        })
     }
 
     /// Parses and validates the manifest in `data`. The document is parsed once
@@ -219,7 +221,7 @@ struct Header {
 /// # Errors
 ///
 /// Returns an error if a plugin name is invalid, a plugin cannot be found in
-/// `search_path`, or its manifest is missing or invalid.
+/// `search_path`, or its manifest cannot be read or is invalid.
 pub(super) fn collect(
     plugins: &BTreeMap<String, config::Plugin>,
     search_path: &[PathBuf],
@@ -252,41 +254,25 @@ fn search(
     plugin_config: &config::Plugin,
     search_path: &[PathBuf],
 ) -> Result<(PathBuf, Manifest)> {
+    let candidates: Vec<_> = match plugin_config.path() {
+        Some(path) => vec![path.to_path_buf()],
+        None => search_path.iter().map(|p| p.join(name)).collect(),
+    };
+
     let mut found = None;
-    let mut searched = Vec::with_capacity(search_path.len());
-
-    if let Some(path) = plugin_config.path() {
-        trace!(path = %path.display(), "checking plugin path");
-
-        let candidate = path.join(MANIFEST_FILE_NAME);
-        if !path.as_os_str().is_empty() && candidate.is_file() {
-            found = Some((path.to_path_buf(), Manifest::new(&candidate)?));
-        }
-
-        searched.push(path.to_path_buf());
-    } else {
-        for path in search_path {
-            let candidate_dir = path.join(name);
-            trace!(path = %candidate_dir.display(), "checking plugin path");
-
-            searched.push(candidate_dir.clone());
-
-            let candidate = candidate_dir.join(MANIFEST_FILE_NAME);
-            if candidate.is_file() {
-                found = Some((candidate_dir, Manifest::new(&candidate)?));
-                break;
-            }
+    for dir in &candidates {
+        trace!(path = %dir.display(), "checking plugin path");
+        if let Some(manifest) = load(dir)? {
+            found = Some((dir.clone(), manifest));
+            break;
         }
     }
 
-    let (path, manifest) = match found {
-        Some(v) => (v.0, v.1),
-        None => {
-            return Err(Error::PluginNotFound {
-                name: name.to_owned(),
-                searched,
-            });
-        }
+    let Some((path, manifest)) = found else {
+        return Err(Error::PluginNotFound {
+            name: name.to_owned(),
+            searched: candidates,
+        });
     };
 
     if manifest.name != name {
@@ -303,6 +289,23 @@ fn search(
     trace!(?manifest, "parsed manifest");
 
     Ok((path, manifest))
+}
+
+/// Loads the manifest in `dir` or returns `None` if there is no such file. Any
+/// other problem with looking up the file is an error.
+fn load(dir: &Path) -> Result<Option<Manifest>> {
+    let path = dir.join(MANIFEST_FILE_NAME);
+    match fs::metadata(&path) {
+        Ok(m) if m.is_file() => Manifest::new(&path).map(Some),
+        Ok(_) => Err(Error::Manifest {
+            path,
+            reason: "not a regular file".to_owned(),
+        }),
+        // If a part of `dir` is a file, the manifest cannot exist. Windows
+        // reports this as `NotFound`.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        Err(source) => Err(Error::Read { path, source }),
+    }
 }
 
 /// Deserializes `T` from the parsed document `document`, rendering any error
@@ -461,7 +464,7 @@ command = ["./file"]
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("missing.toml");
         assert!(
-            matches!(Manifest::new(&missing), Err(Error::Manifest { .. })),
+            matches!(Manifest::new(&missing), Err(Error::Read { .. })),
             "missing manifest should fail"
         );
 
