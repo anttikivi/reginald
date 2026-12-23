@@ -9,7 +9,7 @@ mod when;
 pub use error::Error;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fmt::Display,
     mem,
@@ -30,6 +30,8 @@ use raw::{PluginOverride, RawConfig, RawPlugin, RawResource, ResourceOverride};
 
 #[derive(Debug)]
 pub struct Config {
+    excluded_plugins: BTreeSet<String>,
+    host: Host,
     jobs: usize,
     log_level: LevelFilter,
     plugin_path: Vec<PathBuf>,
@@ -57,16 +59,29 @@ impl Config {
         let log_level = opts.log_level.unwrap_or(raw.log_level);
         let plugin_path =
             resolve_plugin_path(raw.plugin_path, opts.plugin_path.as_deref(), &var, home)?;
-        let plugins = resolve_plugins(raw.plugins, overrides.plugins, host, &var, home)?;
+        let ResolvedPlugins {
+            active: plugins,
+            excluded: excluded_plugins,
+        } = resolve_plugins(raw.plugins, overrides.plugins, host, &var, home)?;
         let resources = resolve_resources(raw.resources, overrides.resources, host, &var)?;
 
         Ok(Config {
+            excluded_plugins,
+            host,
             jobs,
             log_level,
             plugin_path,
             plugins,
             resources,
         })
+    }
+
+    pub(crate) fn host(&self) -> Host {
+        self.host
+    }
+
+    pub(crate) fn is_plugin_excluded(&self, name: &str) -> bool {
+        self.excluded_plugins.contains(name)
     }
 
     /// Maximum number of concurrent plugins, or zero for no limit.
@@ -151,22 +166,35 @@ pub enum Binding {
 /// here even if the config file sets them.
 #[derive(Debug)]
 pub struct Resource {
-    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     enable: bool,
-    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     depends_on: Vec<String>,
     params: Map<String, Value>,
     #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     provides: Vec<String>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     ty: (String, String),
 }
 
 impl Resource {
+    #[must_use]
+    pub fn enable(&self) -> bool {
+        self.enable
+    }
+
+    #[must_use]
+    pub fn depends_on(&self) -> &[String] {
+        &self.depends_on
+    }
+
     /// Expanded parameters ready to send to the plugin as a JSON object.
     #[must_use]
     pub fn params(&self) -> &Map<String, Value> {
         &self.params
+    }
+
+    /// The names of the plugin and the resource type in it.
+    #[must_use]
+    pub fn ty(&self) -> (&str, &str) {
+        (&self.ty.0, &self.ty.1)
     }
 }
 
@@ -267,13 +295,18 @@ fn resolve_path(
     Ok(path)
 }
 
+struct ResolvedPlugins {
+    active: BTreeMap<String, Plugin>,
+    excluded: BTreeSet<String>,
+}
+
 fn resolve_plugins(
     mut raw_plugins: BTreeMap<String, RawPlugin>,
     plugin_overrides: BTreeMap<String, Vec<PluginOverride>>,
     host: Host,
     var: impl Fn(&str) -> Option<OsString>,
     home: Option<&Path>,
-) -> Result<BTreeMap<String, Plugin>> {
+) -> Result<ResolvedPlugins> {
     for (key, overrides) in plugin_overrides {
         let plugin = raw_plugins
             .get_mut(&key)
@@ -291,43 +324,49 @@ fn resolve_plugins(
         }
     }
 
-    raw_plugins
-        .into_iter()
-        .filter(|(_, p)| p.when.matches(host))
-        .map(|(k, mut p)| {
-            if !p.enable {
-                let plugin = Plugin {
-                    enable: false,
-                    path: None,
-                    runtimes: BTreeMap::new(),
-                };
-                return Ok((k, plugin));
-            }
+    let mut active = BTreeMap::new();
+    let mut excluded = BTreeSet::new();
+    for (k, mut p) in raw_plugins {
+        if !p.when.matches(host) {
+            excluded.insert(k);
+            continue;
+        }
 
-            let path = p
-                .path
-                .map(|p| resolve_path(&p, format_args!("plugin {k:?} path"), &var, home))
-                .transpose()?;
-            for (name, binding) in &mut p.runtimes {
-                if let Binding::Path(rp) = binding {
-                    *rp = resolve_path(
-                        rp,
-                        format_args!("plugin {k:?} runtime {name:?} path"),
-                        &var,
-                        home,
-                    )?;
-                }
+        if !p.enable {
+            let plugin = Plugin {
+                enable: false,
+                path: None,
+                runtimes: BTreeMap::new(),
+            };
+            active.insert(k, plugin);
+            continue;
+        }
+
+        let path = p
+            .path
+            .map(|p| resolve_path(&p, format_args!("plugin {k:?} path"), &var, home))
+            .transpose()?;
+        for (name, binding) in &mut p.runtimes {
+            if let Binding::Path(rp) = binding {
+                *rp = resolve_path(
+                    rp,
+                    format_args!("plugin {k:?} runtime {name:?} path"),
+                    &var,
+                    home,
+                )?;
             }
-            Ok((
-                k,
-                Plugin {
-                    enable: true,
-                    path,
-                    runtimes: p.runtimes,
-                },
-            ))
-        })
-        .collect::<Result<_>>()
+        }
+        active.insert(
+            k,
+            Plugin {
+                enable: true,
+                path,
+                runtimes: p.runtimes,
+            },
+        );
+    }
+
+    Ok(ResolvedPlugins { active, excluded })
 }
 
 fn resolve_resources(

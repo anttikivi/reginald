@@ -67,6 +67,17 @@ impl Plugin {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Whether the plugin handles the named resource type.
+    #[must_use]
+    pub fn has_resource_type(&self, ty: &str) -> bool {
+        self.manifest.resources.contains_key(ty)
+    }
+
+    /// The names of the resource types the plugin handles.
+    pub fn resource_types(&self) -> impl Iterator<Item = &str> {
+        self.manifest.resources.keys().map(String::as_str)
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]

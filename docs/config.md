@@ -220,7 +220,9 @@ symbolic = true
 ### `type`
 
 The plugin named before the dot must be declared under `plugins`, and the type
-after the dot must exist as a resource in that plugin's manifest.
+after the dot must exist as a resource in that plugin's manifest. This is not
+checked for [disabled](#enabling-and-disabling) resources, and the type cannot
+be checked if the plugin is disabled.
 
 ### `params`
 
@@ -257,8 +259,9 @@ After applying [overrides](#overrides), Reginald checks the dependencies of each
 enabled resource on the current host. If a dependency is undefined or its
 [`when` condition](#host-conditions) excludes this host, Reginald rejects the
 configuration before starting any plugins. Dependency cycles are also errors. If
-a dependency is [disabled](#enabling-and-disabling), Reginald skips the
-dependent resource and reports why.
+a dependency is [disabled](#enabling-and-disabling) or skipped for another known
+reason, Reginald skips the dependent resource and reports why. This continues
+through the whole chain of dependents.
 
 If both resources apply to the same hosts, give them the same `when` condition.
 If only the prerequisite is platform-specific, add the dependency in an
@@ -452,10 +455,14 @@ just not used.
 | Situation                                                                 | Result                                 |
 | ------------------------------------------------------------------------- | -------------------------------------- |
 | `depends-on` names a resource excluded by `when` on this host             | Error.                                 |
-| `depends-on` names a disabled resource                                    | The dependent is skipped and reported. |
+| `depends-on` names a disabled or skipped resource                         | The dependent is skipped and reported. |
 | A resource's plugin is disabled                                           | The resource is skipped and reported.  |
 | A resource's plugin is not declared or is excluded by `when` on this host | Error.                                 |
 | A runtime binding points to a disabled or excluded resource               | Error.                                 |
+
+The resource rules above apply to enabled resources. The dependencies and the
+plugin of a disabled resource are not checked, and runtime bindings are checked
+only for enabled plugins.
 
 Reginald does not look up disabled plugins on disk so their manifests do not
 need to exist. It also does not expand or check the paths of a disabled plugin

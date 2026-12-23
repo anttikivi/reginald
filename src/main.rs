@@ -13,7 +13,7 @@ use reginald::{
     config,
     host::Host,
     plugin::{self, Plugin},
-    version,
+    resolve, version,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -57,6 +57,7 @@ impl Error {
             }
             Self::Core(reginald::Error::Config(_)) => ExitCode::from(2),
             Self::Core(reginald::Error::Plugin(_)) => ExitCode::FAILURE,
+            Self::Core(reginald::Error::Resolve(_)) => ExitCode::from(2),
             Self::Json(_) => ExitCode::FAILURE,
             Self::Unimplemented(_) => ExitCode::FAILURE,
             Self::Write(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
@@ -73,6 +74,12 @@ impl From<config::Error> for Error {
 
 impl From<plugin::Error> for Error {
     fn from(e: plugin::Error) -> Self {
+        Self::Core(e.into())
+    }
+}
+
+impl From<resolve::Error> for Error {
+    fn from(e: resolve::Error) -> Self {
         Self::Core(e.into())
     }
 }
@@ -158,6 +165,7 @@ fn run() -> Result<(), Error> {
 
     match command {
         Command::Apply => {
+            resolve::resolve(&config, &plugins)?;
             return Err(Error::Unimplemented("apply".into()));
         }
         Command::List(args) => match args.format {
@@ -165,6 +173,7 @@ fn run() -> Result<(), Error> {
             ListFormat::Json => print_plugins_json(&plugins)?,
         },
         Command::Plan => {
+            resolve::resolve(&config, &plugins)?;
             return Err(Error::Unimplemented("plan".into()));
         }
     }

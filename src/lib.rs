@@ -3,6 +3,7 @@ pub mod error;
 pub mod host;
 pub mod log_level;
 pub mod plugin;
+pub mod resolve;
 pub mod version;
 
 #[cfg(windows)]
