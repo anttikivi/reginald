@@ -18,7 +18,7 @@ const HOST: Host = Host::new(Arch::X86_64, Os::Linux);
 /// - `file` with the types `copy` and `link`
 /// - `python` with the type `install` that provides `pip` and `python`
 /// - `web` with the type `site`, requires `node` and `python`
-fn with_config<T>(data: &str, check: impl FnOnce(&Config, &[Plugin]) -> T) -> T {
+pub(crate) fn with_config<T>(data: &str, check: impl FnOnce(&Config, &[Plugin]) -> T) -> T {
     with_home(data, None, check)
 }
 

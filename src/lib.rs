@@ -4,6 +4,7 @@ pub mod host;
 pub mod log_level;
 pub mod plugin;
 pub mod resolve;
+pub mod schedule;
 pub mod version;
 
 #[cfg(windows)]

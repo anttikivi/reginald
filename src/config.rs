@@ -113,7 +113,7 @@ impl Config {
         )
     }
 
-    /// Maximum number of concurrent plugins, or zero for no limit.
+    /// Maximum number of plugins working concurrently, or zero for no limit.
     #[must_use]
     pub fn jobs(&self) -> usize {
         self.jobs

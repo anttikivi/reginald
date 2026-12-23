@@ -51,7 +51,7 @@ pub struct Options {
     #[arg(short, long = "config", value_name = "FILE")]
     pub config_file: Option<PathBuf>,
 
-    /// Maximum number of plugins running concurrently. 0 means unlimited.
+    /// Maximum number of plugins working concurrently. 0 means unlimited.
     #[arg(short, long, value_name = "N")]
     pub jobs: Option<usize>,
 

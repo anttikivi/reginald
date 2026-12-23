@@ -3,7 +3,7 @@
 mod error;
 mod graph;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use error::Error;
 

@@ -133,7 +133,7 @@ overrides it.
 | ------------- | ------------------ | ------------------------- | ---------------------------------------------------------------- |
 | `log-level`   | string             | `"warn"`                  | `off`, `error`, `warn`, `info`, `debug`, or `trace`.             |
 | `plugin-path` | string or string[] | see [below](#plugin-path) | Directories to search for plugins, in order of precedence.       |
-| `jobs`        | integer            | available parallelism     | Maximum number of plugins running concurrently. `0` is no limit. |
+| `jobs`        | integer            | available parallelism     | Maximum number of plugins working concurrently. `0` is no limit. |
 | `plugins`     | table              | `{}`                      | Plugin declarations; see [plugins](#plugins).                    |
 | `resources`   | table              | `{}`                      | Resource declarations; see [resources](#resources).              |
 | `override`    | table              | `{}`                      | Host-specific overrides; see [overrides](#overrides).            |
@@ -170,6 +170,9 @@ so `jobs` controls how many plugins can work in parallel. Valid values are
 non-negative integers, where `0` means no limit. The default is the available
 parallelism reported by the system. If Reginald cannot determine it, the default
 is 1.
+
+Only plugins that are working on a resource count towards the limit. A plugin
+that has been started can stay running while it waits for its next resource.
 
 ## Plugins
 
@@ -258,7 +261,8 @@ A resource only runs once all of its dependencies have succeeded. If a
 dependency fails, anything depending on it is skipped. Independent resources may
 run in parallel up to the [`jobs`](#jobs) limit. Ready resources are started in
 alphabetical order by name, so setting `jobs = 1` always runs them in the same
-order.
+order. With a higher limit, a resource whose plugin is still working on another
+one waits, and the next ready resource of a free plugin is started instead.
 
 Plugins can also introduce implicit dependencies through their
 [runtimes](#runtimes).
