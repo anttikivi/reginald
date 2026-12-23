@@ -8,9 +8,11 @@ pub use error::Error;
 
 use std::{
     collections::{BTreeMap, VecDeque, btree_map::Entry},
+    ffi::OsString,
     fmt::{self, Display, Formatter},
 };
 
+use serde_json::{Map, Value};
 use tracing::{debug, info};
 
 use crate::{
@@ -30,6 +32,7 @@ pub enum Resource<'a> {
 #[derive(Debug)]
 pub struct Runnable<'a> {
     config: &'a config::Resource,
+    params: Map<String, Value>,
     plugin: &'a Plugin,
 }
 
@@ -37,6 +40,12 @@ impl<'a> Runnable<'a> {
     #[must_use]
     pub fn config(&self) -> &'a config::Resource {
         self.config
+    }
+
+    /// The expanded parameters ready to send to the plugin.
+    #[must_use]
+    pub fn params(&self) -> &Map<String, Value> {
+        &self.params
     }
 
     /// The plugin that handles the resource.
@@ -67,8 +76,12 @@ impl Display for SkipReason<'_> {
     }
 }
 
-/// Resolves the type of every enabled resource and finds the resources that are
-/// known to be skipped. The result has every resource in `config`.
+/// Resolves the type of every enabled resource, finds the resources that are
+/// known to be skipped, and expands the parameters of the rest. The result has
+/// every resource in `config`.
+///
+/// The parameters of skipped resources are never used, so they are not expanded
+/// or checked. Environment variables are read only through `var`.
 ///
 /// `plugins` must contain every enabled plugin in `config`, as returned by
 /// [`plugin::collect`](crate::plugin::collect).
@@ -77,11 +90,13 @@ impl Display for SkipReason<'_> {
 ///
 /// Returns an error if the plugin of an enabled resource is not declared in
 /// `config`, is excluded by `when` on this host, was not loaded in `plugins`,
-/// or does not have the resource's type. The type cannot be checked if the
+/// or does not have the resource's type, or if the parameters of a resource
+/// that is not skipped cannot be expanded. The type cannot be checked if the
 /// plugin is disabled.
 pub fn resolve<'a>(
     config: &'a Config,
     plugins: &'a [Plugin],
+    var: impl Fn(&str) -> Option<OsString>,
 ) -> Result<BTreeMap<&'a str, Resource<'a>>> {
     let plugins: BTreeMap<&str, &Plugin> = plugins.iter().map(|p| (p.name(), p)).collect();
     let mut resolved = Vec::new();
@@ -106,8 +121,15 @@ pub fn resolve<'a>(
     let mut resources = BTreeMap::new();
     for (name, resource, plugin) in resolved {
         if !skips.contains_key(name) {
+            let params = resource
+                .expand_params(&var)
+                .map_err(|reason| Error::Params {
+                    resource: name.to_owned(),
+                    reason,
+                })?;
             let runnable = Runnable {
                 config: resource,
+                params,
                 plugin,
             };
             resources.insert(name, Resource::Runnable(runnable));

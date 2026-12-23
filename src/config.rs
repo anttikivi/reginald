@@ -15,11 +15,12 @@ use std::{
     mem,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    thread,
+    result, thread,
 };
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use toml::Table;
 use tracing::{info, level_filters::LevelFilter};
 
 use crate::host::Host;
@@ -63,7 +64,7 @@ impl Config {
             active: plugins,
             excluded: excluded_plugins,
         } = resolve_plugins(raw.plugins, overrides.plugins, host, &var, home)?;
-        let resources = resolve_resources(raw.resources, overrides.resources, host, &var)?;
+        let resources = resolve_resources(raw.resources, overrides.resources, host)?;
 
         Ok(Config {
             excluded_plugins,
@@ -162,13 +163,13 @@ pub enum Binding {
 
 /// Resolved configuration for a resource.
 ///
-/// The parameters of a disabled resource are not expanded, so they are empty
-/// here even if the config file sets them.
+/// The parameters are kept as they are in the config file. They are expanded
+/// only once it is known whether the resource can run.
 #[derive(Debug)]
 pub struct Resource {
     enable: bool,
     depends_on: Vec<String>,
-    params: Map<String, Value>,
+    params: Table,
     #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     provides: Vec<String>,
     ty: (String, String),
@@ -185,10 +186,14 @@ impl Resource {
         &self.depends_on
     }
 
-    /// Expanded parameters ready to send to the plugin as a JSON object.
-    #[must_use]
-    pub fn params(&self) -> &Map<String, Value> {
-        &self.params
+    /// Expands the parameters into a JSON object ready to send to the plugin.
+    ///
+    /// The error starts with the path to the invalid value in the parameters.
+    pub(crate) fn expand_params(
+        &self,
+        var: &impl Fn(&str) -> Option<OsString>,
+    ) -> result::Result<Map<String, Value>, String> {
+        expand::expand_params(&self.params, var)
     }
 
     /// The names of the plugin and the resource type in it.
@@ -207,7 +212,7 @@ pub struct LoadOptions {
 }
 
 /// Loads the configuration file and resolves path expansion, overrides from
-/// `opts`, and default plugin paths.
+/// `opts`, and default plugin paths. Resource parameters are not expanded.
 ///
 /// Environment variables are read only through `var`. `home` is the user's home
 /// directory. It can be `None` if it is not known, which is an error only if
@@ -373,7 +378,6 @@ fn resolve_resources(
     mut raw_resources: BTreeMap<String, RawResource>,
     resource_overrides: BTreeMap<String, Vec<ResourceOverride>>,
     host: Host,
-    var: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<BTreeMap<String, Resource>> {
     for (key, overrides) in resource_overrides {
         let resource = raw_resources
@@ -414,26 +418,20 @@ fn resolve_resources(
         }
     }
 
-    raw_resources
+    Ok(raw_resources
         .into_iter()
         .filter(|(_, r)| r.when.matches(host))
         .map(|(k, r)| {
-            let params = if r.enable {
-                expand::expand_params(r.params, var)
-                    .map_err(|reason| Error::Invalid(format!("resource {k:?} params{reason}")))?
-            } else {
-                Map::new()
-            };
-            Ok((
+            (
                 k,
                 Resource {
                     depends_on: r.depends_on,
                     enable: r.enable,
-                    params,
+                    params: r.params,
                     provides: r.provides,
                     ty: r.ty,
                 },
-            ))
+            )
         })
-        .collect::<Result<_>>()
+        .collect())
 }

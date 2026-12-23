@@ -418,7 +418,7 @@ fn names_are_checked_in_disabled_and_excluded_entries_and_overrides() {
 }
 
 #[test]
-fn disabled_entries_are_not_expanded() {
+fn paths_of_disabled_plugins_are_not_expanded() {
     let data = r#"
 [plugins.file]
 enable = false
@@ -430,7 +430,6 @@ type = "file.link"
 enable = false
 depends-on = ["other"]
 provides = ["tool"]
-params = { name = "$UNSET", value = nan }
 
 [resources.other]
 type = "file.link"
@@ -443,39 +442,27 @@ type = "file.link"
     assert!(plugin.runtimes().is_empty());
     let app = &cfg.resources()["app"];
     assert!(!app.enable, "resource should be kept as disabled");
-    assert!(app.params().is_empty());
     assert_eq!(app.depends_on, ["other"]);
     assert_eq!(app.provides, ["tool"]);
 
-    for entry in ["plugins.file", "resources.app"] {
-        let enabled = format!("{data}\n[[override.{entry}]]\nenable = true");
-        let err = config(&enabled, &opts, &[]).unwrap_err().to_string();
-        assert!(err.contains("UNSET"), "{entry}: {err}");
-    }
+    let enabled = format!("{data}\n[[override.plugins.file]]\nenable = true");
+    let err = config(&enabled, &opts, &[]).unwrap_err().to_string();
+    assert!(err.contains("UNSET"), "{err}");
 }
 
 #[test]
-fn override_disabling_an_entry_skips_its_expansion() {
+fn override_disabling_a_plugin_skips_its_expansion() {
     let data = r#"
 [plugins.file]
 path = "$WIN_ONLY/file"
 
-[resources.app]
-type = "file.link"
-params = { name = "$WIN_ONLY" }
-
 [[override.plugins.file]]
-when = { os = "linux" }
-enable = false
-
-[[override.resources.app]]
 when = { os = "linux" }
 enable = false
 "#;
     let opts = LoadOptions::default();
     let cfg = config_for(data, &opts, LINUX_X86_64, &[]).unwrap();
     assert!(!cfg.plugins()["file"].enable());
-    assert!(!cfg.resources()["app"].enable);
     assert!(config_for(data, &opts, WINDOWS_X86_64, &[]).is_err());
 }
 
@@ -712,12 +699,8 @@ list = []
 [resources.other]
 type = "file.link"
 "#;
-    let cfg = config(
-        data,
-        &LoadOptions::default(),
-        &[("DIR", "bin"), ("VALUE", "$UNSET")],
-    )
-    .unwrap();
+    let cfg = config(data, &LoadOptions::default(), &[]).unwrap();
+    let vars = [("DIR", "bin"), ("VALUE", "$UNSET")];
     let expected = serde_json::json!({
         "$KEY": "~/bin/$file",
         "nested": [{"values": ["$UNSET", 42, true, 1.25, i64::MIN]}],
@@ -725,14 +708,17 @@ type = "file.link"
         "list": [],
     });
     assert_eq!(
-        cfg.resources()["app"].params(),
-        expected.as_object().unwrap()
+        cfg.resources()["app"].expand_params(&fake_env(&vars)),
+        Ok(expected.as_object().unwrap().clone())
     );
-    assert!(cfg.resources()["other"].params().is_empty());
+    assert_eq!(
+        cfg.resources()["other"].expand_params(&fake_env(&vars)),
+        Ok(Map::new())
+    );
 }
 
 #[test]
-fn params_expand_only_after_host_filtering_and_overrides() {
+fn params_are_kept_raw_after_host_filtering_and_overrides() {
     let data = r#"
 [resources.app]
 type = "file.link"
@@ -751,21 +737,15 @@ type = "file.link"
 when = { os = "windows" }
 params = { name = "$UNSET", value = nan }
 "#;
-    let cfg = config_for(
-        data,
-        &LoadOptions::default(),
-        LINUX_X86_64,
-        &[("NAME", "example")],
-    )
-    .unwrap();
-    let params = cfg.resources()["app"].params();
-    assert_eq!(params["name"], "example");
-    assert_eq!(params["count"], 3);
+    let cfg = config_for(data, &LoadOptions::default(), LINUX_X86_64, &[]).unwrap();
+    let params = &cfg.resources()["app"].params;
+    assert_eq!(params["name"].as_str(), Some("$NAME"));
+    assert_eq!(params["count"].as_integer(), Some(3));
     assert!(!cfg.resources().contains_key("other"));
 }
 
 #[test]
-fn invalid_nested_params_report_the_resource_and_location() {
+fn invalid_nested_params_report_the_location() {
     for (value, reason) in [
         ("1979-05-27", "dates and times"),
         ("07:32:00", "dates and times"),
@@ -782,13 +762,11 @@ type = "file.link"
 params = {{ items = [0, {{ key = {value} }}] }}
 "#
         );
-        let err = config(&data, &LoadOptions::default(), &[])
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains(r#"resource "app" params["items"][1]["key"]"#),
-            "{err}"
-        );
+        let cfg = config(&data, &LoadOptions::default(), &[]).unwrap();
+        let err = cfg.resources()["app"]
+            .expand_params(&fake_env(&[]))
+            .unwrap_err();
+        assert!(err.starts_with(r#"["items"][1]["key"]: "#), "{err}");
         assert!(err.contains(reason), "{err}");
     }
 }

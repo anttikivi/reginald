@@ -30,37 +30,38 @@ pub(super) fn expand_path(
     expand(s, var, home, cfg!(windows), true).map(PathBuf::from)
 }
 
-/// Converts a parameter table to a JSON object. Build the path to an invalid
-/// value only when conversion fails.
+/// Expands environment variables in the strings of a parameter table and
+/// converts it to a JSON object. Builds the path to an invalid value only when
+/// conversion fails.
 pub(super) fn expand_params(
-    params: Table,
+    params: &Table,
     var: &impl Fn(&str) -> Option<OsString>,
 ) -> result::Result<Map<String, JsonValue>, String> {
     params
-        .into_iter()
+        .iter()
         .map(|(key, value)| {
             let value = expand_param(value, var).map_err(|e| format!("[{key:?}]{e}"))?;
-            Ok((key, value))
+            Ok((key.clone(), value))
         })
         .collect()
 }
 
 fn expand_param(
-    value: TomlValue,
+    value: &TomlValue,
     var: &impl Fn(&str) -> Option<OsString>,
 ) -> result::Result<JsonValue, String> {
     match value {
-        TomlValue::String(s) => expand_env(&s, var)
+        TomlValue::String(s) => expand_env(s, var)
             .map(JsonValue::String)
             .map_err(|e| format!(": {e}")),
-        TomlValue::Integer(i) => Ok(JsonValue::from(i)),
-        TomlValue::Float(f) => Number::from_f64(f)
+        TomlValue::Integer(i) => Ok(JsonValue::from(*i)),
+        TomlValue::Float(f) => Number::from_f64(*f)
             .map(JsonValue::Number)
             .ok_or_else(|| ": non-finite floats are not supported".to_owned()),
-        TomlValue::Boolean(b) => Ok(JsonValue::Bool(b)),
+        TomlValue::Boolean(b) => Ok(JsonValue::Bool(*b)),
         TomlValue::Datetime(_) => Err(": dates and times are not supported".to_owned()),
         TomlValue::Array(values) => values
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(i, v)| expand_param(v, var).map_err(|e| format!("[{i}]{e}")))
             .collect::<result::Result<_, _>>()

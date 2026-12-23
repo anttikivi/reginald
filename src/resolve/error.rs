@@ -18,6 +18,10 @@ pub enum Error {
     /// Error for an enabled plugin in `config` that was not passed in `plugins`.
     #[error("enabled plugin {plugin:?} for resource {resource:?} was not loaded")]
     MissingPlugin { resource: String, plugin: String },
+    /// Error for parameters that cannot be expanded or sent to a plugin.
+    /// `reason` starts with the path to the invalid value.
+    #[error("resource {resource:?} params{reason}")]
+    Params { resource: String, reason: String },
     /// Error for a resource whose plugin is not declared in `plugins`.
     #[error("resource {resource:?} uses undeclared plugin {plugin:?}")]
     UnknownPlugin { resource: String, plugin: String },

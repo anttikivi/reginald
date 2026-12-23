@@ -241,8 +241,8 @@ The plugin validates `params` and rejects unknown keys or mismatched types.
 Relative paths are resolved against the
 [working directory](#working-directory-and-relative-paths).
 
-The `params` of a [disabled](#enabling-and-disabling) resource are neither
-expanded nor converted.
+The `params` of a resource that is known to be
+[skipped](#enabling-and-disabling) are neither expanded nor converted.
 
 ### `depends-on`
 
@@ -465,10 +465,11 @@ plugin of a disabled resource are not checked, and runtime bindings are checked
 only for enabled plugins.
 
 Reginald does not look up disabled plugins on disk so their manifests do not
-need to exist. It also does not expand or check the paths of a disabled plugin
-or the `params` of a disabled resource, so they may refer to variables that are
-not set. [Names](#names) are still checked. This only depends on the entry's own
-`enable`: disabling a plugin does not turn off expansion in its resources.
+need to exist. It also does not expand or check the paths of a disabled plugin,
+so they may refer to variables that are not set. The same applies to the
+`params` of every resource that is known to be skipped before the run starts:
+one that is disabled, whose plugin is disabled, or that depends on such a
+resource directly or through other resources. [Names](#names) are still checked.
 
 ## Variable expansion
 
@@ -497,8 +498,10 @@ immediately followed by a path separator. `~user` syntax is not supported. Using
 `~` is an error if the home directory cannot be determined or is not an absolute
 path.
 
-Expansion runs after overrides are applied, and only for entries that are
-[enabled](#enabling-and-disabling) and match the current host.
+Expansion runs after overrides are applied, and only for entries that match the
+current host and are not [disabled](#enabling-and-disabling). Resource `params`
+are expanded last, and only if the resource is not known to be
+[skipped](#enabling-and-disabling).
 
 Because strings in `params` are expanded too, escape a literal `$` as `$$` (and
 on Windows, a literal `%` as `%%`).

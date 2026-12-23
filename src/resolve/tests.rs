@@ -51,7 +51,7 @@ fn no_env(_: &str) -> Option<OsString> {
 /// Asserts the skip reason of every resource, `None` meaning that it can run.
 fn assert_skips(data: &str, expected: &[(&str, Option<SkipReason>)]) {
     with_config(data, |config, plugins| {
-        let resources = resolve(config, plugins).unwrap();
+        let resources = resolve(config, plugins, no_env).unwrap();
         let actual: Vec<_> = resources
             .iter()
             .map(|(name, r)| match r {
@@ -65,7 +65,7 @@ fn assert_skips(data: &str, expected: &[(&str, Option<SkipReason>)]) {
 
 fn resolve_error(data: &str) -> Error {
     with_config(data, |config, plugins| {
-        resolve(config, plugins).unwrap_err()
+        resolve(config, plugins, no_env).unwrap_err()
     })
 }
 
@@ -79,13 +79,158 @@ fn resources_are_resolved_to_their_plugin() {
 type = "file.link"
 "#;
     with_config(data, |config, plugins| {
-        let resources = resolve(config, plugins).unwrap();
+        let resources = resolve(config, plugins, no_env).unwrap();
         let Resource::Runnable(app) = &resources["app"] else {
             panic!("unexpected: {resources:?}");
         };
         assert_eq!(app.plugin().name(), "file");
         assert_eq!(app.config().ty(), ("file", "link"));
+        assert!(app.params().is_empty());
     });
+}
+
+#[test]
+fn params_of_runnable_resources_are_expanded() {
+    let data = r#"
+[plugins.file]
+
+[resources.app]
+type = "file.link"
+params = { source = "$DIR/app", count = 3 }
+"#;
+    with_config(data, |config, plugins| {
+        let var = |name: &str| (name == "DIR").then(|| OsString::from("/opt"));
+        let resources = resolve(config, plugins, var).unwrap();
+        let Resource::Runnable(app) = &resources["app"] else {
+            panic!("unexpected: {resources:?}");
+        };
+        assert_eq!(app.params()["source"], "/opt/app");
+        assert_eq!(app.params()["count"], 3);
+    });
+}
+
+#[test]
+fn params_are_expanded_only_if_the_resource_is_not_skipped() {
+    // `transitive` depends on `direct`, which depends on `prerequisite`.
+    let data = |prerequisite_enable: bool| {
+        format!(
+            r#"
+[plugins.file]
+
+[resources.prerequisite]
+type = "file.link"
+enable = {prerequisite_enable}
+params = {{ value = "ok" }}
+
+[resources.direct]
+type = "file.link"
+depends-on = ["prerequisite"]
+params = {{ value = nan }}
+
+[resources.transitive]
+type = "file.link"
+depends-on = ["direct"]
+params = {{ value = "$UNSET" }}
+"#
+        )
+    };
+    assert_skips(
+        &data(false),
+        &[
+            ("direct", Some(SkipReason::Dependency("prerequisite"))),
+            ("prerequisite", Some(SkipReason::Disabled)),
+            ("transitive", Some(SkipReason::Dependency("direct"))),
+        ],
+    );
+    let err = resolve_error(&data(true));
+    assert!(
+        matches!(&err, Error::Params { resource, .. } if resource == "direct"),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn unset_variables_in_params_are_errors_only_in_runnable_resources() {
+    let data = |plugin: &str, resource: &str| {
+        format!(
+            "[plugins.file]\n{plugin}\n[resources.app]\ntype = 'file.link'\n{resource}\nparams = {{ value = ['$UNSET'] }}"
+        )
+    };
+    let disabled = "enable = false";
+    assert_skips(&data("", disabled), &[("app", Some(SkipReason::Disabled))]);
+    assert_skips(
+        &data(disabled, ""),
+        &[("app", Some(SkipReason::PluginDisabled("file")))],
+    );
+    assert_eq!(
+        resolve_error(&data("", "")).to_string(),
+        r#"resource "app" params["value"][0]: failed to expand "$UNSET": environment variable "UNSET" is not set"#
+    );
+}
+
+#[test]
+fn transitive_skip_from_disabled_plugin_skips_param_expansion() {
+    assert_skips(
+        r#"
+[plugins.file]
+[plugins.off]
+enable = false
+
+[resources.base]
+type = "off.link"
+params = { value = "$UNSET" }
+
+[resources.dependent]
+type = "file.link"
+depends-on = ["base"]
+params = { value = "$UNSET" }
+"#,
+        &[
+            ("base", Some(SkipReason::PluginDisabled("off"))),
+            ("dependent", Some(SkipReason::Dependency("base"))),
+        ],
+    );
+}
+
+#[test]
+fn override_disabling_a_resource_or_plugin_skips_param_expansion() {
+    let resource_override = r#"
+[plugins.file]
+
+[resources.app]
+type = "file.link"
+params = { value = "$WIN_ONLY" }
+
+[[override.resources.app]]
+when = { os = "linux" }
+enable = false
+"#;
+    assert_skips(resource_override, &[("app", Some(SkipReason::Disabled))]);
+
+    let plugin_override = r#"
+[plugins.file]
+
+[[override.plugins.file]]
+when = { os = "linux" }
+enable = false
+
+[resources.app]
+type = "file.link"
+params = { value = "$WIN_ONLY" }
+"#;
+    assert_skips(
+        plugin_override,
+        &[("app", Some(SkipReason::PluginDisabled("file")))],
+    );
+
+    let reenabled = format!(
+        "{resource_override}\n[[override.resources.app]]\nwhen = {{ os = 'linux', arch = 'x86_64' }}\nenable = true"
+    );
+    let err = resolve_error(&reenabled);
+    assert!(
+        matches!(&err, Error::Params { resource, .. } if resource == "app"),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -232,7 +377,7 @@ fn missing_enabled_plugin_in_collected_plugins_is_an_error() {
 type = "file.link"
 "#;
     with_config(data, |config, _| {
-        let err = resolve(config, &[]).unwrap_err();
+        let err = resolve(config, &[], no_env).unwrap_err();
         assert_eq!(
             err.to_string(),
             r#"enabled plugin "file" for resource "app" was not loaded"#
@@ -250,7 +395,7 @@ fn resolve_respects_config_even_if_extra_plugins_are_passed() {
         with_config(
             "[plugins.file]\nenable = false\n[resources.app]\ntype = 'file.link'",
             |config, _| {
-                let resources = resolve(config, collected_file).unwrap();
+                let resources = resolve(config, collected_file, no_env).unwrap();
                 assert!(matches!(
                     resources["app"],
                     Resource::Skipped(SkipReason::PluginDisabled("file"))
@@ -259,7 +404,7 @@ fn resolve_respects_config_even_if_extra_plugins_are_passed() {
         );
 
         with_config("[resources.app]\ntype = 'file.link'", |config, _| {
-            let err = resolve(config, collected_file).unwrap_err();
+            let err = resolve(config, collected_file, no_env).unwrap_err();
             assert!(matches!(err, Error::UnknownPlugin { .. }), "{err:?}");
         });
     });

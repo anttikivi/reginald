@@ -165,7 +165,7 @@ fn run() -> Result<(), Error> {
 
     match command {
         Command::Apply => {
-            resolve::resolve(&config, &plugins)?;
+            resolve::resolve(&config, &plugins, |s| env::var_os(s))?;
             return Err(Error::Unimplemented("apply".into()));
         }
         Command::List(args) => match args.format {
@@ -173,7 +173,7 @@ fn run() -> Result<(), Error> {
             ListFormat::Json => print_plugins_json(&plugins)?,
         },
         Command::Plan => {
-            resolve::resolve(&config, &plugins)?;
+            resolve::resolve(&config, &plugins, |s| env::var_os(s))?;
             return Err(Error::Unimplemented("plan".into()));
         }
     }
