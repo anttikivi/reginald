@@ -142,6 +142,8 @@ impl Options {
 pub enum Command {
     /// Apply the configuration.
     Apply,
+    /// Check the configuration without running any plugins.
+    Check,
     /// List the enabled plugins.
     #[command(aliases = ["ls"])]
     List(ListArgs),
@@ -608,7 +610,7 @@ mod tests {
 
     #[test]
     fn repeatable_flags_accumulate_across_subcommands() {
-        for command in ["apply", "list", "ls", "plan"] {
+        for command in ["apply", "check", "list", "ls", "plan"] {
             let args = [
                 "-C",
                 "a",
@@ -939,6 +941,7 @@ mod tests {
         let apply = cli(&["apply", "-j", "4"]);
         assert!(matches!(apply.command, Some(Command::Apply)));
         assert_eq!(apply.options.jobs, Some(4));
+        assert!(matches!(cli(&["check"]).command, Some(Command::Check)));
         assert!(matches!(cli(&["plan"]).command, Some(Command::Plan)));
     }
 
@@ -960,7 +963,7 @@ mod tests {
 
     #[test]
     fn jobs_env_is_checked_for_every_subcommand() {
-        for command in ["apply", "list", "plan"] {
+        for command in ["apply", "check", "list", "plan"] {
             let opts = load_options(&[command], &[("REGINALD_JOBS", "512")]).unwrap();
             assert_eq!(opts.jobs, Some(512));
             let overflow = format!("{}0", usize::MAX);

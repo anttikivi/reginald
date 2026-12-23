@@ -13,7 +13,8 @@ use reginald::{
     config,
     host::Host,
     plugin::{self, Plugin},
-    resolve, version,
+    resolve::{self, ExecutionPlan, Resource},
+    version,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -163,22 +164,53 @@ fn run() -> Result<(), Error> {
 
     debug!(?plugins, "collected plugins");
 
+    let execution_plan = || resolve::resolve(&config, &plugins, |s| env::var_os(s));
+
     match command {
         Command::Apply => {
-            resolve::resolve(&config, &plugins, |s| env::var_os(s))?;
+            execution_plan()?;
             return Err(Error::Unimplemented("apply".into()));
         }
+        Command::Check => print(check_report(&execution_plan()?))?,
         Command::List(args) => match args.format {
             ListFormat::Text => print_plugins(&plugins)?,
             ListFormat::Json => print_plugins_json(&plugins)?,
         },
         Command::Plan => {
-            resolve::resolve(&config, &plugins, |s| env::var_os(s))?;
+            execution_plan()?;
             return Err(Error::Unimplemented("plan".into()));
         }
     }
 
     Ok(())
+}
+
+/// Returns a summary line for a valid configuration followed by a line for each
+/// skipped resource.
+fn check_report(plan: &ExecutionPlan) -> String {
+    let skipped: Vec<_> = plan
+        .resources()
+        .iter()
+        .filter_map(|(name, resource)| match resource {
+            Resource::Runnable(_) => None,
+            Resource::Skipped(reason) => Some((name, reason)),
+        })
+        .collect();
+    let runnable = plan.resources().len() - skipped.len();
+    let noun = if runnable == 1 {
+        "resource"
+    } else {
+        "resources"
+    };
+
+    let mut s = format!(
+        "configuration is valid: {runnable} {noun} to run, {} skipped\n",
+        skipped.len()
+    );
+    for (name, reason) in skipped {
+        let _ = writeln!(s, "skipping {name:?}: {reason}");
+    }
+    s
 }
 
 fn print_plugins(plugins: &[Plugin]) -> Result<(), Error> {
@@ -233,4 +265,73 @@ fn print(msg: impl Display) -> Result<(), Error> {
 
 fn print_line(msg: impl Display) -> Result<(), Error> {
     writeln!(io::stdout().lock(), "{msg}").map_err(Error::Write)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use reginald::config::LoadOptions;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn report_for(data: &str) -> String {
+        let dir = TempDir::new().unwrap();
+        let plugin_dir = dir.path().join("file");
+        fs::create_dir(&plugin_dir).unwrap();
+        let manifest = format!(
+            r#"
+manifest = 0
+name = "file"
+version = "0.1.0"
+protocols = [{}]
+command = ["./file"]
+resources = {{ link = {{}} }}
+"#,
+            version::PLUGIN_PROTOCOL
+        );
+        fs::write(plugin_dir.join("plugin.toml"), manifest).unwrap();
+        let config_file = dir.path().join("reginald.toml");
+        fs::write(&config_file, data).unwrap();
+
+        let opts = LoadOptions {
+            config_file: Some(config_file),
+            plugin_path: Some(vec![dir.path().to_path_buf()]),
+            ..LoadOptions::default()
+        };
+        let config = config::load(&opts, HOST, |_| None, None).unwrap();
+        let plugins = plugin::collect(config.plugins(), config.plugin_path(), HOST).unwrap();
+        check_report(&resolve::resolve(&config, &plugins, |_| None).unwrap())
+    }
+
+    #[test]
+    fn check_reports_runnable_and_skipped_resources() {
+        assert_eq!(
+            report_for(""),
+            "configuration is valid: 0 resources to run, 0 skipped\n"
+        );
+        assert_eq!(
+            report_for(
+                r#"
+[plugins.file]
+
+[resources.a]
+type = "file.link"
+depends-on = ["off"]
+
+[resources.b]
+type = "file.link"
+
+[resources.off]
+type = "file.link"
+enable = false
+"#
+            ),
+            r#"configuration is valid: 1 resource to run, 2 skipped
+skipping "a": dependency "off" is skipped
+skipping "off": resource is disabled
+"#
+        );
+    }
 }

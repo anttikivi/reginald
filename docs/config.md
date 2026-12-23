@@ -29,6 +29,14 @@ changes. A configuration is designed to be self-contained: even the language
 runtimes that plugins depend on can be installed as resources in the same
 configuration file so running it should always produce the same results.
 
+`reginald check` validates the configuration for the current host without
+starting any plugins or changing anything. It checks the same things that `plan`
+and `apply` check before they start the first plugin, including the plugin
+manifests, [variables](#variable-expansion), [runtimes](#runtimes), and
+dependency cycles, and lists the resources that would be
+[skipped](#enabling-and-disabling). It does not check the contents of resource
+`params` or whether the executables of plugins and runtimes exist.
+
 Unknown keys are rejected everywhere in the file except inside resource
 `params`, which are validated by the plugin itself.
 
@@ -332,7 +340,7 @@ expanding their paths or looking up their resources. The binding's structure and
 [names](#names) are still checked when the config is read.
 
 `reginald list` reads plugin manifests without resolving runtimes, so it doesn't
-check binding targets or expand runtime paths.
+check binding targets or expand runtime paths. Use `reginald check` for that.
 
 When a capability comes from a resource, every resource managed by that plugin
 automatically depends on the providing resource (and transitively on its
