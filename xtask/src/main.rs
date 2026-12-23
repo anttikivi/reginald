@@ -65,7 +65,7 @@ fn run() -> Result {
             plugins(release, out_dir)
         }
         Some("reuse") if it.next().is_none() => {
-            sh(Command::new("uvx").args([REUSE, "reuse", "lint"]))
+            sh(Command::new("uvx").args(["--exclude-newer", "3 days", REUSE, "reuse", "lint"]))
         }
         Some("taplo") => sh(Command::new(taplo()?).args(it)),
         _ => usage(),
