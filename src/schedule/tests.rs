@@ -28,19 +28,27 @@ fn config(resources: &[(&str, &str, &[&str])]) -> String {
 
 /// Runs the resources in `plan`. When nothing more can be started, `pick` gets
 /// the number of running tasks and returns the index of the one to complete,
-/// oldest first.
+/// oldest first. `outcome` returns the outcome of the named resource.
 ///
-/// Returns the events in order, `+name` when a resource is started and `-name`
-/// when it is completed. Checks that the rules that apply to every run hold.
-fn simulate(plan: &ExecutionPlan, jobs: usize, mut pick: impl FnMut(usize) -> usize) -> String {
+/// Returns the events in order: `+a` when a resource is started, `-a` when it
+/// is satisfied, `~a` when it is pending, `?a` when it is unknown, `!a` when it
+/// has failed, and `/a(b)` when it is skipped because of `b`. Checks that the
+/// rules that apply to every run hold.
+fn simulate(
+    plan: &ExecutionPlan,
+    jobs: usize,
+    mut pick: impl FnMut(usize) -> usize,
+    outcome: impl Fn(&str) -> Outcome,
+) -> String {
     let mut scheduler = Scheduler::new(plan, jobs);
     let mut running: Vec<Task> = Vec::new();
-    let mut completed = BTreeSet::new();
+    let mut succeeded = BTreeSet::new();
+    let mut statuses = BTreeMap::new();
     let mut events = Vec::new();
     loop {
         while let Some(task) = scheduler.start_next() {
             assert!(
-                task.resource().dependencies().is_subset(&completed),
+                task.resource().dependencies().is_subset(&succeeded),
                 "{} started before its dependencies: {events:?}",
                 task.name()
             );
@@ -64,28 +72,59 @@ fn simulate(plan: &ExecutionPlan, jobs: usize, mut pick: impl FnMut(usize) -> us
         }
         assert!(!scheduler.is_finished(), "finished early: {events:?}");
         let task = running.remove(pick(running.len()));
-        events.push(format!("-{}", task.name()));
-        completed.insert(task.name());
-        scheduler.complete(task);
+        let result = outcome(task.name());
+        for (name, status) in scheduler.complete(task, result) {
+            events.push(event(name, status));
+            assert_eq!(
+                statuses.insert(name, status),
+                None,
+                "{name} finished twice: {events:?}"
+            );
+            if !matches!(status, Status::Failed | Status::Skipped { .. }) {
+                succeeded.insert(name);
+            }
+        }
     }
 
     assert!(scheduler.is_finished(), "stalled: {events:?}");
-    let runnable: BTreeSet<_> = plan
+    let runnable: Vec<_> = plan
         .resources()
         .iter()
         .filter(|(_, r)| matches!(r, Resource::Runnable(_)))
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(completed, runnable);
+    assert_eq!(statuses.into_keys().collect::<Vec<_>>(), runnable);
     events.join(" ")
 }
 
-/// Asserts the events when the running tasks are completed in the order they
-/// were started.
+fn event(name: &str, status: Status) -> String {
+    match status {
+        Status::Failed => format!("!{name}"),
+        Status::Pending => format!("~{name}"),
+        Status::Satisfied => format!("-{name}"),
+        Status::Skipped { failed } => format!("/{name}({failed})"),
+        Status::Unknown => format!("?{name}"),
+    }
+}
+
+/// Asserts the events when every resource is satisfied and the running tasks
+/// are completed in the order they were started.
 fn assert_events(data: &str, jobs: usize, expected: &str) {
+    assert_outcomes(data, jobs, &[], expected);
+}
+
+/// Like [`assert_events`], but the resources in `outcomes` have another
+/// outcome.
+fn assert_outcomes(data: &str, jobs: usize, outcomes: &[(&str, Outcome)], expected: &str) {
     with_config(data, |config, plugins| {
         let plan = resolve::resolve(config, plugins, |_| None).unwrap();
-        assert_eq!(simulate(&plan, jobs, |_| 0), expected);
+        let outcome = |name: &str| {
+            outcomes
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(Outcome::Satisfied, |(_, outcome)| *outcome)
+        };
+        assert_eq!(simulate(&plan, jobs, |_| 0, outcome), expected);
     });
 }
 
@@ -190,16 +229,136 @@ fn rules_hold_for_any_completion_order() {
     ]);
     with_config(&data, |config, plugins| {
         let plan = resolve::resolve(config, plugins, |_| None).unwrap();
-        let in_order = simulate(&plan, 1, |_| 0);
+        let satisfied = |_: &str| Outcome::Satisfied;
+        let in_order = simulate(&plan, 1, |_| 0, satisfied);
         for seed in 0..200 {
-            for jobs in [0, 2, 3] {
+            // The outcome depends only on the seed and the name.
+            let outcome = |name: &str| {
+                let sum = name.bytes().fold(seed, |sum, b| sum + usize::from(b));
+                [
+                    Outcome::Satisfied,
+                    Outcome::Pending,
+                    Outcome::Failed,
+                    Outcome::Satisfied,
+                    Outcome::Unknown,
+                    Outcome::Invalid,
+                    Outcome::Pending,
+                ][random(sum * 31)(7)]
+            };
+            for jobs in [0, 1, 2, 3] {
                 assert_eq!(
-                    simulate(&plan, jobs, random(seed)),
-                    simulate(&plan, jobs, random(seed)),
+                    simulate(&plan, jobs, random(seed), outcome),
+                    simulate(&plan, jobs, random(seed), outcome),
                     "jobs = {jobs}, seed = {seed}"
                 );
             }
-            assert_eq!(simulate(&plan, 1, random(seed)), in_order);
+            assert_eq!(simulate(&plan, 1, random(seed), satisfied), in_order);
         }
     });
+}
+
+#[test]
+fn failure_skips_direct_and_transitive_dependents() {
+    let data = config(&[
+        ("a", "file.link", &[]),
+        ("b", "file.link", &["a"]),
+        ("c", "web.site", &["b", "e"]),
+        ("d", "python.install", &["c"]),
+        ("e", "backup.job", &[]),
+        ("f", "backup.job", &["e"]),
+    ]);
+    // `e` and `f` do not depend on `a`, so they still run. `c` is not released
+    // or skipped again when `e` is completed.
+    for outcome in [Outcome::Failed, Outcome::Invalid] {
+        assert_outcomes(
+            &data,
+            0,
+            &[("a", outcome)],
+            "+a +e !a /b(a) /c(a) /d(a) -e +f -f",
+        );
+    }
+}
+
+#[test]
+fn dependents_are_skipped_once_if_many_dependencies_fail() {
+    let data = config(&[
+        ("a", "file.link", &[]),
+        ("b", "web.site", &[]),
+        ("c", "backup.job", &["a", "b"]),
+    ]);
+    let outcomes = [("a", Outcome::Failed), ("b", Outcome::Failed)];
+    assert_outcomes(&data, 0, &outcomes, "+a +b !a /c(a) !b");
+}
+
+#[test]
+fn failed_provider_skips_the_resources_that_need_its_runtime() {
+    let data = r#"
+[plugins.backup]
+[plugins.python]
+
+[resources.job]
+type = "backup.job"
+
+[resources.py]
+type = "python.install"
+"#;
+    assert_outcomes(data, 0, &[("py", Outcome::Failed)], "+py !py /job(py)");
+}
+
+#[test]
+fn failure_is_unknown_if_a_dependency_is_not_applied() {
+    // `b` is satisfied, but `c` still depends on the changes in `a`.
+    let data = config(&[
+        ("a", "file.link", &[]),
+        ("b", "file.link", &["a"]),
+        ("c", "file.link", &["b"]),
+        ("d", "file.link", &["c"]),
+    ]);
+    for (outcome, symbol) in [(Outcome::Pending, '~'), (Outcome::Unknown, '?')] {
+        assert_outcomes(
+            &data,
+            1,
+            &[("a", outcome), ("c", Outcome::Failed)],
+            &format!("+a {symbol}a +b -b +c ?c +d -d"),
+        );
+    }
+    assert_outcomes(
+        &data,
+        1,
+        &[("c", Outcome::Failed)],
+        "+a -a +b -b +c !c /d(c)",
+    );
+}
+
+#[test]
+fn failure_is_not_unknown_because_of_unrelated_resources() {
+    let data = config(&[
+        ("a", "file.link", &[]),
+        ("b", "file.link", &[]),
+        ("c", "file.link", &["b"]),
+    ]);
+    let outcomes = [("a", Outcome::Pending), ("c", Outcome::Failed)];
+    assert_outcomes(&data, 1, &outcomes, "+a ~a +b -b +c !c");
+}
+
+#[test]
+fn invalid_resource_fails_even_if_a_dependency_is_not_applied() {
+    let data = config(&[
+        ("a", "file.link", &[]),
+        ("b", "file.link", &["a"]),
+        ("c", "file.link", &["b"]),
+    ]);
+    let outcomes = [("a", Outcome::Pending), ("b", Outcome::Invalid)];
+    assert_outcomes(&data, 1, &outcomes, "+a ~a +b !b /c(b)");
+}
+
+#[test]
+fn one_unapplied_dependency_is_enough() {
+    let data = config(&[
+        ("a", "file.link", &[]),
+        ("b", "web.site", &[]),
+        ("c", "backup.job", &["a", "b"]),
+    ]);
+    let outcomes = [("a", Outcome::Pending), ("c", Outcome::Failed)];
+    assert_outcomes(&data, 0, &outcomes, "+a +b ~a -b +c ?c");
 }

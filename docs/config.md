@@ -258,11 +258,14 @@ The `params` of a resource that is known to be
 ### `depends-on`
 
 A resource only runs once all of its dependencies have succeeded. If a
-dependency fails, anything depending on it is skipped. Independent resources may
-run in parallel up to the [`jobs`](#jobs) limit. Ready resources are started in
-alphabetical order by name, so setting `jobs = 1` always runs them in the same
-order. With a higher limit, a resource whose plugin is still working on another
-one waits, and the next ready resource of a free plugin is started instead.
+dependency fails, everything that depends on it, directly or through other
+resources, is skipped. Other resources still run.
+
+Independent resources may run in parallel up to the [`jobs`](#jobs) limit. Ready
+resources are started in alphabetical order by name, so setting `jobs = 1`
+always runs them in the same order. With a higher limit, a resource whose plugin
+is still working on another one waits, and the next ready resource of a free
+plugin is started instead.
 
 Plugins can also introduce implicit dependencies through their
 [runtimes](#runtimes).

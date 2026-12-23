@@ -234,11 +234,12 @@ For example, planning a Python installation that is already present:
 ```
 
 Because a resource can depend on others that have not been applied yet, `plan`
-may inspect a system that is not ready for it. If `plan` fails while a
-dependency has pending or unknown changes or if the plugin cannot start because
-its runtime comes from an unapplied resource, Reginald reports the resource as
-unknown until `apply` rather than failed. Error `-32004` (`invalid_resource`) is
-always surfaced immediately, since applying dependencies will not fix bad
+may inspect a system that is not ready for it. If `plan` fails while a direct or
+transitive dependency has pending or unknown changes or if the plugin cannot
+start because its runtime comes from an unapplied resource, Reginald reports the
+resource as unknown until `apply` rather than failed. Resources that depend on
+an unknown one are still planned. Error `-32004` (`invalid_resource`) is always
+surfaced immediately, since applying dependencies will not fix bad
 configuration.
 
 ### Apply
