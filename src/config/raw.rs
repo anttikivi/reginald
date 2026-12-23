@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::{self, Formatter},
+    fmt::{self, Display, Formatter},
     marker::PhantomData,
     path::{Path, PathBuf},
     result,
@@ -54,6 +54,49 @@ impl RawConfig {
         debug!(path = %path.display(), "parsed raw config");
 
         Ok(config)
+    }
+
+    /// Checks the names and references in every entry and override, including
+    /// the ones that are disabled or do not match the current host. Only the
+    /// syntax is checked so that the result is the same on every host. Whether
+    /// the references point to something can depend on the overrides that
+    /// apply.
+    pub(super) fn validate(&self) -> Result<()> {
+        for name in self.plugins.keys().chain(self.overrides.plugins.keys()) {
+            if !crate::is_valid_name(name) {
+                return Err(Error::Invalid(format!("invalid plugin name {name:?}")));
+            }
+        }
+
+        for (name, p) in &self.plugins {
+            validate_runtimes(format_args!("plugin {name:?}"), &p.runtimes)?;
+        }
+
+        for (name, overrides) in &self.overrides.plugins {
+            for runtimes in overrides.iter().filter_map(|o| o.runtimes.as_ref()) {
+                validate_runtimes(format_args!("override for plugin {name:?}"), runtimes)?;
+            }
+        }
+
+        if self.resources.contains_key("") {
+            return Err(Error::Invalid("empty resource key".into()));
+        }
+
+        for (name, r) in &self.resources {
+            let entry = format_args!("resource {name:?}");
+            validate_depends_on(entry, &r.depends_on)?;
+            validate_provides(entry, &r.provides)?;
+        }
+
+        for (name, overrides) in &self.overrides.resources {
+            let entry = format_args!("override for resource {name:?}");
+            for o in overrides {
+                validate_depends_on(entry, o.depends_on.as_deref().unwrap_or_default())?;
+                validate_provides(entry, o.provides.as_deref().unwrap_or_default())?;
+            }
+        }
+
+        Ok(())
     }
 
     pub(super) fn apply(&mut self, o: GlobalOverride) {
@@ -296,6 +339,42 @@ enum ResourceField {
 
 const fn default_enable() -> bool {
     true
+}
+
+/// Checks the capability names and resource references in `runtimes`. `entry`
+/// names the table's owner in the error.
+fn validate_runtimes(entry: impl Display, runtimes: &BTreeMap<String, Binding>) -> Result<()> {
+    for (name, binding) in runtimes {
+        if !crate::is_valid_name(name) {
+            return Err(Error::Invalid(format!(
+                "{entry} has invalid capability {name:?} in runtimes"
+            )));
+        }
+        if matches!(binding, Binding::Resource(r) if r.is_empty()) {
+            return Err(Error::Invalid(format!(
+                "{entry} has an empty resource name for runtime {name:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_depends_on(entry: impl Display, depends_on: &[String]) -> Result<()> {
+    if depends_on.iter().any(String::is_empty) {
+        return Err(Error::Invalid(format!(
+            "{entry} has an empty resource name in depends-on"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_provides(entry: impl Display, provides: &[String]) -> Result<()> {
+    if let Some(name) = provides.iter().find(|name| !crate::is_valid_name(name)) {
+        return Err(Error::Invalid(format!(
+            "{entry} has invalid capability {name:?} in provides"
+        )));
+    }
+    Ok(())
 }
 
 /// Accepts `"path"` or `["path1", "path2"]`.

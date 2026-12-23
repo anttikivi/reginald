@@ -43,6 +43,13 @@ Resource types are written as `<plugin>.<type>`, such as `file.link`, where
 `<plugin>` is the plugin name and `<type>` is one of the resource types declared
 in its manifest.
 
+Names are checked in the whole file, including in
+[disabled](#enabling-and-disabling) entries and in entries and overrides that do
+not match the current host. This covers plugin and resource names, resource
+types, the capabilities in `runtimes` and `provides`, and the resource names in
+`depends-on` and `runtimes`, which must not be empty. An invalid name is
+therefore an error on every machine.
+
 ## Locating the file
 
 If `-c FILE` (`--config`) is passed, or `REGINALD_CONFIG_FILE` environment
@@ -231,6 +238,9 @@ steps:
 The plugin validates `params` and rejects unknown keys or mismatched types.
 Relative paths are resolved against the
 [working directory](#working-directory-and-relative-paths).
+
+The `params` of a [disabled](#enabling-and-disabling) resource are neither
+expanded nor converted.
 
 ### `depends-on`
 
@@ -448,7 +458,10 @@ just not used.
 | A runtime binding points to a disabled or excluded resource               | Error.                                 |
 
 Reginald does not look up disabled plugins on disk so their manifests do not
-need to exist.
+need to exist. It also does not expand or check the paths of a disabled plugin
+or the `params` of a disabled resource, so they may refer to variables that are
+not set. [Names](#names) are still checked. This only depends on the entry's own
+`enable`: disabling a plugin does not turn off expansion in its resources.
 
 ## Variable expansion
 
@@ -477,8 +490,8 @@ immediately followed by a path separator. `~user` syntax is not supported. Using
 `~` is an error if the home directory cannot be determined or is not an absolute
 path.
 
-Expansion runs after overrides are applied, and only for entries that match the
-current host.
+Expansion runs after overrides are applied, and only for entries that are
+[enabled](#enabling-and-disabling) and match the current host.
 
 Because strings in `params` are expanded too, escape a literal `$` as `$$` (and
 on Windows, a literal `%` as `%%`).

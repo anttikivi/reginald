@@ -364,6 +364,122 @@ fn overrides_cannot_introduce_invalid_capabilities() {
 }
 
 #[test]
+fn names_are_checked_in_disabled_and_excluded_entries_and_overrides() {
+    let plugin = "[plugins.file]\n";
+    let resource = "[resources.app]\ntype = 'file.link'\n";
+    let plugin_override = "[plugins.file]\n[[override.plugins.file]]\n";
+    let resource_override = "[resources.app]\ntype = 'file.link'\n[[override.resources.app]]\n";
+
+    for (entry, name, field, message) in [
+        (
+            plugin,
+            r#"plugin "file""#,
+            "runtimes = { 'bad.name' = { path = '/bin/tool' } }",
+            r#"invalid capability "bad.name" in runtimes"#,
+        ),
+        (
+            plugin,
+            r#"plugin "file""#,
+            "runtimes = { python = { resource = '' } }",
+            r#"empty resource name for runtime "python""#,
+        ),
+        (
+            resource,
+            r#"resource "app""#,
+            "provides = ['bad.name']",
+            r#"invalid capability "bad.name" in provides"#,
+        ),
+        (
+            resource,
+            r#"resource "app""#,
+            "depends-on = ['']",
+            "empty resource name in depends-on",
+        ),
+    ] {
+        let override_entry = if entry == plugin {
+            plugin_override
+        } else {
+            resource_override
+        };
+        for state in ["", "enable = false\n", "when = { os = 'windows' }\n"] {
+            for (table, prefix) in [(entry, ""), (override_entry, "override for ")] {
+                let data = format!("{table}{state}{field}");
+                let err = config(&data, &LoadOptions::default(), &[]).unwrap_err();
+                assert!(matches!(err, Error::Invalid(_)), "{data}: {err:?}");
+                let err = err.to_string();
+                assert!(
+                    err.contains(&format!(": {prefix}{name} has ")),
+                    "{data}: {err}"
+                );
+                assert!(err.contains(message), "{data}: {err}");
+            }
+        }
+    }
+}
+
+#[test]
+fn disabled_entries_are_not_expanded() {
+    let data = r#"
+[plugins.file]
+enable = false
+path = "$UNSET/file"
+runtimes = { python = { path = "" }, node = { path = "${" } }
+
+[resources.app]
+type = "file.link"
+enable = false
+depends-on = ["other"]
+provides = ["tool"]
+params = { name = "$UNSET", value = nan }
+
+[resources.other]
+type = "file.link"
+"#;
+    let opts = LoadOptions::default();
+    let cfg = config(data, &opts, &[]).unwrap();
+    let plugin = &cfg.plugins()["file"];
+    assert!(!plugin.enable(), "plugin should be kept as disabled");
+    assert_eq!(plugin.path(), None);
+    assert!(plugin.runtimes().is_empty());
+    let app = &cfg.resources()["app"];
+    assert!(!app.enable, "resource should be kept as disabled");
+    assert!(app.params().is_empty());
+    assert_eq!(app.depends_on, ["other"]);
+    assert_eq!(app.provides, ["tool"]);
+
+    for entry in ["plugins.file", "resources.app"] {
+        let enabled = format!("{data}\n[[override.{entry}]]\nenable = true");
+        let err = config(&enabled, &opts, &[]).unwrap_err().to_string();
+        assert!(err.contains("UNSET"), "{entry}: {err}");
+    }
+}
+
+#[test]
+fn override_disabling_an_entry_skips_its_expansion() {
+    let data = r#"
+[plugins.file]
+path = "$WIN_ONLY/file"
+
+[resources.app]
+type = "file.link"
+params = { name = "$WIN_ONLY" }
+
+[[override.plugins.file]]
+when = { os = "linux" }
+enable = false
+
+[[override.resources.app]]
+when = { os = "linux" }
+enable = false
+"#;
+    let opts = LoadOptions::default();
+    let cfg = config_for(data, &opts, LINUX_X86_64, &[]).unwrap();
+    assert!(!cfg.plugins()["file"].enable());
+    assert!(!cfg.resources()["app"].enable);
+    assert!(config_for(data, &opts, WINDOWS_X86_64, &[]).is_err());
+}
+
+#[test]
 fn resource_names_and_references_allow_arbitrary_nonempty_strings() {
     let data = r#"
 [plugins.File_2-x.runtimes]

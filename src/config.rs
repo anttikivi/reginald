@@ -46,6 +46,8 @@ impl Config {
         var: impl Fn(&str) -> Option<OsString>,
         home: Option<&Path>,
     ) -> Result<Self> {
+        raw.validate()?;
+
         let overrides = mem::take(&mut raw.overrides);
         for o in when::active_overrides(overrides.global, host, |o| &o.when) {
             raw.apply(o);
@@ -96,6 +98,9 @@ impl Config {
 }
 
 /// Resolved configuration for a plugin.
+///
+/// The paths of a disabled plugin are not expanded, so it has no path or
+/// runtimes here even if the config file sets them.
 #[derive(Debug)]
 pub struct Plugin {
     enable: bool,
@@ -140,6 +145,10 @@ pub enum Binding {
     Resource(String),
 }
 
+/// Resolved configuration for a resource.
+///
+/// The parameters of a disabled resource are not expanded, so they are empty
+/// here even if the config file sets them.
 #[derive(Debug)]
 pub struct Resource {
     #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
@@ -178,9 +187,10 @@ pub struct LoadOptions {
 ///
 /// # Errors
 ///
-/// Returns an error if the config file cannot be found, read, or parsed, if
-/// expansion fails or results in an empty path, or if an enabled resource
-/// depends on an undefined resource or one excluded on this host.
+/// Returns an error if the config file cannot be found, read, or parsed, if it
+/// has an invalid name, if expansion fails or results in an empty path, or if an
+/// enabled resource depends on an undefined resource or one excluded on this
+/// host.
 pub fn load(
     opts: &LoadOptions,
     host: Host,
@@ -264,12 +274,6 @@ fn resolve_plugins(
     var: impl Fn(&str) -> Option<OsString>,
     home: Option<&Path>,
 ) -> Result<BTreeMap<String, Plugin>> {
-    for key in raw_plugins.keys().chain(plugin_overrides.keys()) {
-        if !crate::is_valid_name(key) {
-            return Err(Error::Invalid(format!("invalid plugin name {key:?}")));
-        }
-    }
-
     for (key, overrides) in plugin_overrides {
         let plugin = raw_plugins
             .get_mut(&key)
@@ -291,16 +295,20 @@ fn resolve_plugins(
         .into_iter()
         .filter(|(_, p)| p.when.matches(host))
         .map(|(k, mut p)| {
+            if !p.enable {
+                let plugin = Plugin {
+                    enable: false,
+                    path: None,
+                    runtimes: BTreeMap::new(),
+                };
+                return Ok((k, plugin));
+            }
+
             let path = p
                 .path
                 .map(|p| resolve_path(&p, format_args!("plugin {k:?} path"), &var, home))
                 .transpose()?;
             for (name, binding) in &mut p.runtimes {
-                if !crate::is_valid_name(name) {
-                    return Err(Error::Invalid(format!(
-                        "plugin {k:?} has invalid capability {name:?} in runtimes"
-                    )));
-                }
                 if let Binding::Path(rp) = binding {
                     *rp = resolve_path(
                         rp,
@@ -313,7 +321,7 @@ fn resolve_plugins(
             Ok((
                 k,
                 Plugin {
-                    enable: p.enable,
+                    enable: true,
                     path,
                     runtimes: p.runtimes,
                 },
@@ -328,10 +336,6 @@ fn resolve_resources(
     host: Host,
     var: &impl Fn(&str) -> Option<OsString>,
 ) -> Result<BTreeMap<String, Resource>> {
-    if raw_resources.contains_key("") {
-        return Err(Error::Invalid("empty resource key".into()));
-    }
-
     for (key, overrides) in resource_overrides {
         let resource = raw_resources
             .get_mut(&key)
@@ -375,13 +379,12 @@ fn resolve_resources(
         .into_iter()
         .filter(|(_, r)| r.when.matches(host))
         .map(|(k, r)| {
-            if let Some(name) = r.provides.iter().find(|name| !crate::is_valid_name(name)) {
-                return Err(Error::Invalid(format!(
-                    "resource {k:?} has invalid capability {name:?} in provides"
-                )));
-            }
-            let params = expand::expand_params(r.params, var)
-                .map_err(|reason| Error::Invalid(format!("resource {k:?} params{reason}")))?;
+            let params = if r.enable {
+                expand::expand_params(r.params, var)
+                    .map_err(|reason| Error::Invalid(format!("resource {k:?} params{reason}")))?
+            } else {
+                Map::new()
+            };
             Ok((
                 k,
                 Resource {
