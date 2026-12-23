@@ -13,6 +13,7 @@ use std::env;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
+    fmt::Display,
     mem,
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -176,8 +177,8 @@ pub struct LoadOptions {
 /// # Errors
 ///
 /// Returns an error if the config file cannot be found, read, or parsed, if
-/// expansion fails, or if an enabled resource depends on an undefined resource
-/// or one excluded on this host.
+/// expansion fails or results in an empty path, or if an enabled resource
+/// depends on an undefined resource or one excluded on this host.
 pub fn load(
     opts: &LoadOptions,
     host: Host,
@@ -209,7 +210,7 @@ fn resolve_plugin_path(
         Ok(paths.to_vec())
     } else if let Some(mut paths) = raw_plugin_path {
         for p in &mut paths {
-            *p = expand::expand_path(p, &var, home)?;
+            *p = resolve_path(p, "plugin-path entry", &var, home)?;
         }
         Ok(paths)
     } else {
@@ -219,6 +220,31 @@ fn resolve_plugin_path(
         let paths = paths::default_plugin_path(&var, env::home_dir());
         Ok(paths)
     }
+}
+
+/// Expands `raw` and rejects an empty result.
+///
+/// An empty path would silently mean the working directory once something is
+/// joined to it. `field` names the path in the error.
+fn resolve_path(
+    raw: &Path,
+    field: impl Display,
+    var: impl Fn(&str) -> Option<OsString>,
+    home: &Path,
+) -> Result<PathBuf> {
+    let path = expand::expand_path(raw, var, home)?;
+    if path.as_os_str().is_empty() {
+        let reason = if raw.as_os_str().is_empty() {
+            "is empty"
+        } else {
+            "expands to an empty path"
+        };
+        return Err(Error::Invalid(format!(
+            "{field} \"{}\" {reason}",
+            raw.display()
+        )));
+    }
+    Ok(path)
 }
 
 fn resolve_plugins(
@@ -257,7 +283,7 @@ fn resolve_plugins(
         .map(|(k, mut p)| {
             let path = p
                 .path
-                .map(|p| expand::expand_path(&p, &var, home))
+                .map(|p| resolve_path(&p, format_args!("plugin {k:?} path"), &var, home))
                 .transpose()?;
             for (name, binding) in &mut p.runtimes {
                 if !crate::is_valid_name(name) {
@@ -266,7 +292,12 @@ fn resolve_plugins(
                     )));
                 }
                 if let Binding::Path(rp) = binding {
-                    *rp = expand::expand_path(rp, &var, home)?;
+                    *rp = resolve_path(
+                        rp,
+                        format_args!("plugin {k:?} runtime {name:?} path"),
+                        &var,
+                        home,
+                    )?;
                 }
             }
             Ok((

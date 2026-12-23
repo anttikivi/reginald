@@ -7,7 +7,7 @@ use clap::{
 };
 use reginald::{config::LoadOptions, log_level};
 use thiserror::Error;
-use tracing::level_filters::LevelFilter;
+use tracing::{info, level_filters::LevelFilter};
 
 type Result<T> = result::Result<T, Error>;
 
@@ -113,11 +113,8 @@ impl Options {
             level_filter = parse_env(&var, "REGINALD_LOG_LEVEL", log_level::parse)?;
         }
 
-        let plugin_path = self.plugin_path.clone().or_else(|| {
-            var("REGINALD_PLUGIN_PATH")
-                .filter(|v| !v.is_empty())
-                .map(|v| env::split_paths(&v).collect())
-        });
+        // Empty values are rejected by Clap.
+        let plugin_path = self.plugin_path.clone().or_else(|| plugin_path_env(&var));
 
         Ok(LoadOptions {
             config_file,
@@ -239,6 +236,26 @@ fn subcommand_index(cmd: &clap::Command, args: &[OsString]) -> Option<usize> {
     let known = cmd.find_subcommand(name).is_some();
     let is_name = args.get(index).is_some_and(|arg| arg == name);
     (known && is_name && !root.is_empty() && !root.iter().any(|arg| arg == "--")).then_some(index)
+}
+
+/// Returns the directories in `REGINALD_PLUGIN_PATH`, or `None` if it has no
+/// non-empty entries.
+///
+/// Empty entries are skipped because they are usually left over from joining
+/// the variable with an unset one in a shell. Keeping them would silently mean
+/// the working directory.
+fn plugin_path_env(var: impl Fn(&str) -> Option<OsString>) -> Option<Vec<PathBuf>> {
+    const NAME: &str = "REGINALD_PLUGIN_PATH";
+
+    let value = var(NAME).filter(|v| !v.is_empty())?;
+    let mut paths: Vec<_> = env::split_paths(&value).collect();
+    let len = paths.len();
+    paths.retain(|p| !p.as_os_str().is_empty());
+    if paths.len() < len {
+        info!(value = %value.display(), "skipped empty entries in {NAME}");
+    }
+
+    (!paths.is_empty()).then_some(paths)
 }
 
 fn parse_env<T>(
@@ -866,6 +883,31 @@ mod tests {
             opts.plugin_path,
             Some(vec![PathBuf::from("a"), PathBuf::from("b")])
         );
+    }
+
+    #[test]
+    fn empty_plugin_path_env_entries_are_skipped() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        for (value, expected) in [
+            (sep.to_owned(), None),
+            (format!("{sep}{sep}"), None),
+            (format!("{sep}a"), Some(vec![PathBuf::from("a")])),
+            (format!("a{sep}"), Some(vec![PathBuf::from("a")])),
+            (
+                format!("a{sep}{sep}."),
+                Some(vec![PathBuf::from("a"), PathBuf::from(".")]),
+            ),
+        ] {
+            let vars = [("REGINALD_PLUGIN_PATH", value.as_str())];
+            let opts = load_options(&[], &vars).unwrap();
+            assert_eq!(opts.plugin_path, expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn empty_plugin_path_flag_is_rejected() {
+        let err = Cli::try_parse_from(["reginald", "-P", ""]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]

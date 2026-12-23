@@ -127,12 +127,16 @@ overrides it.
 
 Accepts either a single path or a list of paths. `~` and environment variables
 are [expanded](#variable-expansion). Setting this to an empty list disables
-search paths so plugins are only loaded via an explicit [`path`](#plugins).
+search paths so plugins are only loaded via an explicit [`path`](#plugins). An
+empty path in the list is an error; use `"."` to search the
+[working directory](#working-directory-and-relative-paths).
 
 Passing `-P` (which can be repeated) or setting `REGINALD_PLUGIN_PATH`
 (separated by `:` on Unix or `;` on Windows) completely replaces `plugin-path`
 from the file. Those values are taken as-is without expansion, since your shell
-is expected to expand them.
+is expected to expand them. Empty entries in `REGINALD_PLUGIN_PATH`, such as one
+left by a leading or trailing separator, are skipped. If no entries remain, the
+variable is treated as unset.
 
 When nothing sets `plugin-path`, Reginald uses:
 
@@ -460,7 +464,9 @@ Linux and macOS, `%` is treated as a regular character.
 
 Referencing an unset variable is an error rather than expanding to an empty
 string. Empty variable names, unterminated `${` or `%` sequences, and (inside
-`params`) variables whose values are not valid Unicode are also errors.
+`params`) variables whose values are not valid Unicode are also errors. A
+variable can be set to an empty value, but a path that is empty after expansion
+is an error.
 
 `~` expands to the user's home directory when it makes up the entire value or is
 immediately followed by a path separator. `~user` syntax is not supported.

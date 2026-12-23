@@ -120,6 +120,76 @@ fn empty_plugin_path_in_file_are_kept() {
 }
 
 #[test]
+fn empty_paths_are_errors() {
+    for (data, message) in [
+        (r#"plugin-path = """#, r#"plugin-path entry "" is empty"#),
+        (
+            r#"plugin-path = ["foo", ""]"#,
+            r#"plugin-path entry "" is empty"#,
+        ),
+        (
+            r#"plugin-path = "$EMPTY""#,
+            r#"plugin-path entry "$EMPTY" expands to an empty path"#,
+        ),
+        (
+            "[[override.global]]\nplugin-path = ''",
+            r#"plugin-path entry "" is empty"#,
+        ),
+        (
+            "[plugins.file]\npath = ''",
+            r#"plugin "file" path "" is empty"#,
+        ),
+        (
+            "[plugins.file]\npath = '${EMPTY}'",
+            r#"plugin "file" path "${EMPTY}" expands to an empty path"#,
+        ),
+        (
+            "[plugins.file.runtimes]\npython = { path = '' }",
+            r#"plugin "file" runtime "python" path "" is empty"#,
+        ),
+        (
+            "[plugins.file.runtimes]\npython = { path = '$EMPTY$EMPTY' }",
+            r#"plugin "file" runtime "python" path "$EMPTY$EMPTY" expands to an empty path"#,
+        ),
+    ] {
+        let err = config(data, &LoadOptions::default(), &[("EMPTY", "")]).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{data}: {err:?}");
+        assert!(err.to_string().contains(message), "{data}: {err}");
+    }
+}
+
+#[test]
+fn only_the_final_paths_are_checked_for_being_empty() {
+    let data = r#"
+plugin-path = ""
+
+[plugins.file]
+path = ""
+runtimes = { python = { path = "" } }
+
+[plugins.win]
+when = { os = "windows" }
+path = ""
+
+[[override.global]]
+replace = true
+plugin-path = "."
+
+[[override.plugins.file]]
+path = "$EMPTY/file"
+runtimes = { python = { path = "/bin/python3" } }
+"#;
+    let cfg = config(data, &LoadOptions::default(), &[("EMPTY", "")]).unwrap();
+    assert_eq!(cfg.plugin_path(), [PathBuf::from(".")]);
+    let plugin = &cfg.plugins()["file"];
+    assert_eq!(plugin.path(), Some(Path::new("/file")));
+    assert_eq!(
+        plugin.runtimes()["python"],
+        Binding::Path(PathBuf::from("/bin/python3"))
+    );
+}
+
+#[test]
 fn plugin_path_load_option_overrides_file() {
     let opts = LoadOptions {
         plugin_path: Some(vec![PathBuf::from("opt")]),
