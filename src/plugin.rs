@@ -68,6 +68,12 @@ impl Plugin {
         &self.path
     }
 
+    /// The capabilities the plugin needs to run.
+    #[must_use]
+    pub fn requires(&self) -> &[String] {
+        &self.manifest.requires
+    }
+
     /// Whether the plugin handles the named resource type.
     #[must_use]
     pub fn has_resource_type(&self, ty: &str) -> bool {

@@ -8,6 +8,17 @@ pub(super) type Result<T> = result::Result<T, Error>;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    /// Error for a required capability that has more than one provider and no
+    /// binding that selects one of them.
+    #[error(
+        "plugin {plugin:?} requires capability {capability:?}, which more than one resource provides: {}; bind one of them in `plugins.{plugin}.runtimes`",
+        name_list(.providers)
+    )]
+    AmbiguousProvider {
+        plugin: String,
+        capability: String,
+        providers: Vec<String>,
+    },
     /// Error for a resource whose plugin is excluded by `when` on this host.
     #[error("resource {resource:?} uses plugin {plugin:?}, which is excluded by `when` on {host}")]
     ExcludedPlugin {
@@ -15,13 +26,47 @@ pub enum Error {
         plugin: String,
         host: Host,
     },
+    /// Error for a runtime bound to an invalid resource.
+    #[error(
+        "plugin {plugin:?} binds runtime {capability:?} to resource {resource:?}, which {reason}"
+    )]
+    InvalidBinding {
+        plugin: String,
+        capability: String,
+        resource: String,
+        reason: String,
+    },
     /// Error for an enabled plugin in `config` that was not passed in `plugins`.
     #[error("enabled plugin {plugin:?} for resource {resource:?} was not loaded")]
     MissingPlugin { resource: String, plugin: String },
+    /// Error for a required capability that no enabled resource provides.
+    /// `unchecked` has the enabled resources whose types are not known because
+    /// their plugins are disabled.
+    #[error(
+        "plugin {plugin:?} requires capability {capability:?}, but no enabled resource provides it{}",
+        unchecked_hint(.unchecked)
+    )]
+    NoProvider {
+        plugin: String,
+        capability: String,
+        unchecked: Vec<String>,
+    },
     /// Error for parameters that cannot be expanded or sent to a plugin.
     /// `reason` starts with the path to the invalid value.
     #[error("resource {resource:?} params{reason}")]
     Params { resource: String, reason: String },
+    /// Error expanding a runtime path from the configuration.
+    #[error(transparent)]
+    RuntimePath(Box<crate::config::Error>),
+    /// Error for a required capability whose provider needs the plugin itself.
+    #[error(
+        "resource {resource:?} provides capability {capability:?}, which its own plugin {plugin:?} requires"
+    )]
+    SelfProvided {
+        plugin: String,
+        capability: String,
+        resource: String,
+    },
     /// Error for a resource whose plugin is not declared in `plugins`.
     #[error("resource {resource:?} uses undeclared plugin {plugin:?}")]
     UnknownPlugin { resource: String, plugin: String },
@@ -36,6 +81,22 @@ pub enum Error {
         ty: String,
         supported: Vec<String>,
     },
+}
+
+fn name_list(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|n| format!("{n:?}")).collect();
+    names.join(", ")
+}
+
+fn unchecked_hint(unchecked: &[String]) -> String {
+    if unchecked.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (types not checked because their plugins are disabled: {})",
+            name_list(unchecked)
+        )
+    }
 }
 
 fn type_list(types: &[String]) -> String {

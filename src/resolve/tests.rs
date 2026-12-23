@@ -1,4 +1,4 @@
-use std::{ffi::OsString, fs};
+use std::{ffi::OsString, fs, path::Path};
 
 use tempfile::TempDir;
 
@@ -11,15 +11,25 @@ use crate::{
 
 const HOST: Host = Host::new(Arch::X86_64, Os::Linux);
 
-/// Loads `data` as the config file with the plugins `file`, which has the types
-/// `copy` and `link`, `python`, whose type `install` provides `pip` and
-/// `python`, and `empty`, which has no types, and passes them to `check`.
+/// Loads `data` as the config file and passes it to `check` with the plugins:
+///
+/// - `backup` with the type `job`, requires `python`
+/// - `empty` with no types
+/// - `file` with the types `copy` and `link`
+/// - `python` with the type `install` that provides `pip` and `python`
+/// - `web` with the type `site`, requires `node` and `python`
 fn with_config<T>(data: &str, check: impl FnOnce(&Config, &[Plugin]) -> T) -> T {
+    with_home(data, None, check)
+}
+
+fn with_home<T>(data: &str, home: Option<&Path>, check: impl FnOnce(&Config, &[Plugin]) -> T) -> T {
     let dir = TempDir::new().unwrap();
-    for (name, resources) in [
-        ("file", "copy = {}, link = {}"),
-        ("python", "install = { provides = ['python', 'pip'] }"),
-        ("empty", ""),
+    for (name, requires, resources) in [
+        ("backup", "'python'", "job = {}"),
+        ("empty", "", ""),
+        ("file", "", "copy = {}, link = {}"),
+        ("python", "", "install = { provides = ['python', 'pip'] }"),
+        ("web", "'node', 'python'", "site = {}"),
     ] {
         let plugin_dir = dir.path().join(name);
         fs::create_dir(&plugin_dir).unwrap();
@@ -30,6 +40,7 @@ name = "{name}"
 version = "0.1.0"
 protocols = [{}]
 command = ["./{name}"]
+requires = [{requires}]
 resources = {{ {resources} }}
 "#,
             version::PLUGIN_PROTOCOL
@@ -44,7 +55,7 @@ resources = {{ {resources} }}
         plugin_path: Some(vec![dir.path().to_path_buf()]),
         ..LoadOptions::default()
     };
-    let config = config::load(&opts, HOST, no_env, None).unwrap();
+    let config = config::load(&opts, HOST, no_env, home).unwrap();
     let plugins = plugin::collect(config.plugins(), config.plugin_path(), HOST).unwrap();
     check(&config, &plugins)
 }
@@ -56,7 +67,7 @@ fn no_env(_: &str) -> Option<OsString> {
 /// Asserts the skip reason of every resource, `None` meaning that it can run.
 fn assert_skips(data: &str, expected: &[(&str, Option<SkipReason>)]) {
     with_config(data, |config, plugins| {
-        let resources = resolve(config, plugins, no_env).unwrap();
+        let resources = resolve(config, plugins, no_env).unwrap().resources;
         let actual: Vec<_> = resources
             .iter()
             .map(|(name, r)| match r {
@@ -84,7 +95,7 @@ fn resources_are_resolved_to_their_plugin() {
 type = "file.link"
 "#;
     with_config(data, |config, plugins| {
-        let resources = resolve(config, plugins, no_env).unwrap();
+        let resources = resolve(config, plugins, no_env).unwrap().resources;
         let Resource::Runnable(app) = &resources["app"] else {
             panic!("unexpected: {resources:?}");
         };
@@ -105,7 +116,7 @@ params = { source = "$DIR/app", count = 3 }
 "#;
     with_config(data, |config, plugins| {
         let var = |name: &str| (name == "DIR").then(|| OsString::from("/opt"));
-        let resources = resolve(config, plugins, var).unwrap();
+        let resources = resolve(config, plugins, var).unwrap().resources;
         let Resource::Runnable(app) = &resources["app"] else {
             panic!("unexpected: {resources:?}");
         };
@@ -400,7 +411,7 @@ fn resolve_respects_config_even_if_extra_plugins_are_passed() {
         with_config(
             "[plugins.file]\nenable = false\n[resources.app]\ntype = 'file.link'",
             |config, _| {
-                let resources = resolve(config, collected_file, no_env).unwrap();
+                let resources = resolve(config, collected_file, no_env).unwrap().resources;
                 assert!(matches!(
                     resources["app"],
                     Resource::Skipped(SkipReason::PluginDisabled("file"))
@@ -609,7 +620,7 @@ provides = ["uv", "python"]
 provides = ["ruff"]
 "#;
     with_config(data, |config, plugins| {
-        let resources = resolve(config, plugins, no_env).unwrap();
+        let resources = resolve(config, plugins, no_env).unwrap().resources;
         let Resource::Runnable(app) = &resources["app"] else {
             panic!("unexpected: {resources:?}");
         };
@@ -618,4 +629,424 @@ provides = ["ruff"]
             &BTreeSet::from(["pip", "python", "ruff", "uv"])
         );
     });
+}
+
+/// Asserts the runtimes of `plugin` and the dependencies of `resource`.
+fn assert_runtimes(
+    data: &str,
+    plugin: &str,
+    runtimes: &[(&str, Runtime)],
+    resource: &str,
+    dependencies: &[&str],
+) {
+    with_config(data, |config, plugins| {
+        let resolution = resolve(config, plugins, no_env).unwrap();
+        assert_eq!(
+            resolution.runtimes()[plugin],
+            runtimes.iter().cloned().collect(),
+            "{data}"
+        );
+        let Resource::Runnable(r) = &resolution.resources()[resource] else {
+            panic!("unexpected: {resolution:?}");
+        };
+        assert_eq!(
+            r.dependencies(),
+            &dependencies.iter().copied().collect(),
+            "{data}"
+        );
+    });
+}
+
+#[test]
+fn single_provider_becomes_a_runtime_and_an_implicit_dependency() {
+    assert_runtimes(
+        r#"
+[plugins.backup]
+[plugins.file]
+[plugins.python]
+
+[resources.dotfiles]
+type = "file.link"
+
+[resources.job]
+type = "backup.job"
+depends-on = ["dotfiles", "py"]
+
+[resources.py]
+type = "python.install"
+"#,
+        "backup",
+        &[("python", Runtime::Resource("py"))],
+        "job",
+        &["dotfiles", "py"],
+    );
+}
+
+#[test]
+fn bindings_take_precedence_over_providers() {
+    let data = r#"
+[plugins.file]
+[plugins.python]
+[plugins.web.runtimes]
+node = { path = "/bin/node" }
+python = { resource = "py-b" }
+
+[resources.py-a]
+type = "python.install"
+
+[resources.py-b]
+type = "file.link"
+provides = ["python"]
+
+[resources.site]
+type = "web.site"
+"#;
+    let node = PathBuf::from("/bin/node");
+    assert_runtimes(
+        data,
+        "web",
+        &[
+            ("node", Runtime::Path(node)),
+            ("python", Runtime::Resource("py-b")),
+        ],
+        "site",
+        &["py-b"],
+    );
+}
+
+#[test]
+fn unresolvable_runtimes_are_errors() {
+    for (data, message) in [
+        (
+            "",
+            r#"plugin "backup" requires capability "python", but no enabled resource provides it"#,
+        ),
+        (
+            r#"
+[plugins.python]
+enable = false
+[resources.py]
+type = "python.install"
+"#,
+            r#"plugin "backup" requires capability "python", but no enabled resource provides it (types not checked because their plugins are disabled: "py")"#,
+        ),
+        (
+            r#"
+[plugins.python]
+[resources.a]
+type = "python.install"
+[resources.b]
+type = "python.install"
+"#,
+            r#"plugin "backup" requires capability "python", which more than one resource provides: "a", "b"; bind one of them in `plugins.backup.runtimes`"#,
+        ),
+        (
+            r#"
+[plugins.file]
+[plugins.backup.runtimes]
+python = { resource = "a" }
+[resources.a]
+type = "file.link"
+"#,
+            r#"plugin "backup" binds runtime "python" to resource "a", which does not provide it"#,
+        ),
+        (
+            r#"
+[resources.own]
+type = "backup.job"
+provides = ["python"]
+"#,
+            r#"resource "own" provides capability "python", which its own plugin "backup" requires"#,
+        ),
+        (
+            r#"
+[plugins.python]
+[plugins.backup.runtimes]
+python = { resource = "own" }
+[resources.own]
+type = "backup.job"
+provides = ["python"]
+[resources.py]
+type = "python.install"
+"#,
+            r#"resource "own" provides capability "python", which its own plugin "backup" requires"#,
+        ),
+    ] {
+        let declaration = if data.contains("[plugins.backup") {
+            ""
+        } else {
+            "[plugins.backup]\n"
+        };
+        let err = resolve_error(&format!(
+            "{declaration}[resources.job]\ntype = 'backup.job'\n{data}"
+        ));
+        assert_eq!(err.to_string(), message, "{data}");
+    }
+}
+
+#[test]
+fn explicit_bindings_cannot_hide_a_capability_provided_by_the_same_plugin() {
+    for binding in ["path = '/bin/python'", "resource = 'py'"] {
+        let data = format!(
+            r#"
+[plugins.backup.runtimes]
+python = {{ {binding} }}
+[plugins.python]
+
+[resources.job]
+type = "backup.job"
+provides = ["python"]
+
+[resources.py]
+type = "python.install"
+"#
+        );
+        assert!(
+            matches!(resolve_error(&data), Error::SelfProvided { .. }),
+            "{binding}"
+        );
+    }
+}
+
+#[test]
+fn unused_bindings_do_not_expand_paths_or_check_targets() {
+    assert_runtimes(
+        r#"
+[plugins.backup.runtimes]
+python = { resource = "py" }
+node = { resource = "missing" }
+ruby = { path = "$UNSET" }
+perl = { path = "" }
+go = { resource = "off" }
+java = { resource = "other" }
+
+[plugins.python]
+[resources.py]
+type = "python.install"
+[resources.job]
+type = "backup.job"
+[resources.off]
+type = "python.install"
+enable = false
+[resources.other]
+type = "python.install"
+when = { os = "macos" }
+"#,
+        "backup",
+        &[("python", Runtime::Resource("py"))],
+        "job",
+        &["py"],
+    );
+}
+
+#[test]
+fn required_runtime_paths_expand_after_overrides() {
+    let data = r#"
+[plugins.backup.runtimes]
+python = { path = "$UNSET" }
+[[override.plugins.backup]]
+when = { os = "linux" }
+runtimes = { python = { path = "~/$DIR/${EXE}" } }
+[resources.job]
+type = "backup.job"
+"#;
+    with_home(data, Some(Path::new("/home/u")), |config, plugins| {
+        let var = |name: &str| match name {
+            "DIR" => Some(OsString::from("bin")),
+            "EXE" => Some(OsString::from("python3")),
+            _ => None,
+        };
+        let resolution = resolve(config, plugins, var).unwrap();
+        assert_eq!(
+            resolution.runtimes()["backup"]["python"],
+            Runtime::Path(PathBuf::from("/home/u/bin/python3"))
+        );
+    });
+}
+
+#[test]
+fn invalid_required_runtime_paths_are_errors() {
+    for (path, reason) in [
+        ("", r#"plugin "backup" runtime "python" path "" is empty"#),
+        (
+            "$EMPTY",
+            r#"plugin "backup" runtime "python" path "$EMPTY" expands to an empty path"#,
+        ),
+        ("$UNSET", r#"environment variable "UNSET" is not set"#),
+        ("~/python", "home directory is not known"),
+    ] {
+        let data = format!(
+            "[plugins.backup.runtimes]\npython = {{ path = '{path}' }}\n[resources.job]\ntype = 'backup.job'"
+        );
+        with_config(&data, |config, plugins| {
+            let var = |name: &str| (name == "EMPTY").then(OsString::new);
+            let err = resolve(config, plugins, var).unwrap_err();
+            assert!(err.to_string().ends_with(reason), "{path}: {err}");
+        });
+    }
+}
+
+#[test]
+fn required_bindings_to_unusable_resources_are_errors() {
+    for (target, reason) in [
+        ("", "is not defined"),
+        (
+            "[resources.py]\ntype = 'python.install'\nenable = false",
+            "is disabled",
+        ),
+        (
+            "[resources.py]\ntype = 'python.install'\nwhen = { os = 'macos' }",
+            "is excluded by `when` on x86_64-linux",
+        ),
+    ] {
+        let data = format!(
+            "[plugins.backup.runtimes]\npython = {{ resource = 'py' }}\n[resources.job]\ntype = 'backup.job'\n{target}"
+        );
+        let err = resolve_error(&data);
+        assert_eq!(
+            err.to_string(),
+            format!(r#"plugin "backup" binds runtime "python" to resource "py", which {reason}"#)
+        );
+    }
+}
+
+#[test]
+fn required_resource_bindings_use_the_final_overrides() {
+    assert_runtimes(
+        r#"
+[plugins.backup.runtimes]
+python = { resource = "missing" }
+[plugins.python]
+[resources.job]
+type = "backup.job"
+[resources.py]
+type = "python.install"
+enable = false
+
+[[override.plugins.backup]]
+runtimes = { python = { resource = "py" } }
+[[override.resources.py]]
+enable = true
+"#,
+        "backup",
+        &[("python", Runtime::Resource("py"))],
+        "job",
+        &["py"],
+    );
+}
+
+#[test]
+fn runtimes_are_resolved_only_for_plugins_with_enabled_resources() {
+    let data = r#"
+[plugins.backup.runtimes]
+python = { path = "$UNSET" }
+[plugins.file]
+
+[resources.app]
+type = "file.link"
+
+[resources.job]
+type = "backup.job"
+enable = false
+"#;
+    with_config(data, |config, plugins| {
+        let runtimes = resolve(config, plugins, no_env).unwrap().runtimes;
+        assert_eq!(runtimes, BTreeMap::from([("file", BTreeMap::new())]));
+    });
+}
+
+#[test]
+fn bindings_that_the_plugin_does_not_require_are_ignored() {
+    assert_runtimes(
+        r#"
+[plugins.file.runtimes]
+node = { resource = "other" }
+
+[resources.app]
+type = "file.link"
+
+[resources.other]
+type = "file.link"
+"#,
+        "file",
+        &[],
+        "app",
+        &[],
+    );
+}
+
+#[test]
+fn skipped_providers_skip_the_resources_that_need_them() {
+    // `py` is skipped because of `off`. `direct` has it as an explicit
+    // dependency too, and `after` depends on it only through `job`.
+    assert_skips(
+        r#"
+[plugins.backup]
+[plugins.file]
+[plugins.python]
+
+[resources.after]
+type = "file.link"
+depends-on = ["job"]
+params = { value = "$UNSET" }
+
+[resources.direct]
+type = "backup.job"
+depends-on = ["py"]
+
+[resources.job]
+type = "backup.job"
+params = { value = "$UNSET" }
+
+[resources.off]
+type = "file.link"
+enable = false
+
+[resources.py]
+type = "python.install"
+depends-on = ["off"]
+"#,
+        &[
+            ("after", Some(SkipReason::Dependency("job"))),
+            ("direct", Some(SkipReason::Dependency("py"))),
+            (
+                "job",
+                Some(SkipReason::Runtime {
+                    capability: "python",
+                    resource: "py",
+                }),
+            ),
+            ("off", Some(SkipReason::Disabled)),
+            ("py", Some(SkipReason::Dependency("off"))),
+        ],
+    );
+}
+
+#[test]
+fn binding_to_a_resource_of_a_disabled_plugin_skips_dependents() {
+    // The type may provide `python`, but it is not known.
+    assert_skips(
+        r#"
+[plugins.backup.runtimes]
+python = { resource = "py" }
+[plugins.python]
+enable = false
+
+[resources.job]
+type = "backup.job"
+
+[resources.py]
+type = "python.install"
+"#,
+        &[
+            (
+                "job",
+                Some(SkipReason::Runtime {
+                    capability: "python",
+                    resource: "py",
+                }),
+            ),
+            ("py", Some(SkipReason::PluginDisabled("python"))),
+        ],
+    );
 }

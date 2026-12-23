@@ -307,6 +307,11 @@ Before starting a plugin, Reginald resolves each required capability in order:
    capability, use that resource.
 3. Otherwise, fail with an error.
 
+This is checked before anything runs, for every plugin that handles at least one
+enabled resource on this host. A skipped resource still counts as a provider in
+the second step, but what the type of a resource provides is not known if its
+plugin is [disabled](#enabling-and-disabling).
+
 Reginald never searches `PATH` for capabilities, since doing so would make runs
 depend on whatever happens to be installed on the machine. If you want to use an
 existing system executable, bind it explicitly with `path`.
@@ -316,18 +321,27 @@ Each runtime binding is a table with a single key:
 | Key        | Meaning                                                                                                                       |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `path`     | Path to the executable. `~` and environment variables are [expanded](#variable-expansion). Must exist when the plugin starts. |
-| `resource` | Name of a resource that provides the capability.                                                                              |
+| `resource` | Name of a resource that provides the capability. Must be enabled and match the current host.                                  |
+
+When resolving a plugin's runtimes, Reginald warns about bindings for
+capabilities the plugin does not require. It ignores those bindings without
+expanding their paths or looking up their resources. The binding's structure and
+[names](#names) are still checked when the config is read.
+
+`reginald list` reads plugin manifests without resolving runtimes, so it doesn't
+check binding targets or expand runtime paths.
 
 When a capability comes from a resource, every resource managed by that plugin
 automatically depends on the providing resource (and transitively on its
-dependencies). The providing resource reports the executable's path when it is
+dependencies). If the providing resource is skipped, so are the resources that
+depend on it. The providing resource reports the executable's path when it is
 planned or applied (see [plan](protocol.md#plan)). During `reginald plan`, if
 that resource has not been applied yet and its path is not yet known, resources
 handled by the dependent plugin are reported as unknown until `apply`.
 
-A plugin cannot require a capability that it provides itself, so the plugins at
-the base of a dependency chain have to be self-contained (for example, compiled
-binaries).
+A plugin cannot require a capability that it provides itself. This also applies
+to capabilities added with [`provides`](#provides) on an enabled resource, even
+if the plugin binds the capability to a path or a different resource.
 
 For example, suppose the `python` plugin's manifest says its `install` resource
 type provides `python`, and the `backup` plugin is written in Python:
@@ -458,18 +472,21 @@ just not used.
 | `depends-on` names a disabled or skipped resource                         | The dependent is skipped and reported. |
 | A resource's plugin is disabled                                           | The resource is skipped and reported.  |
 | A resource's plugin is not declared or is excluded by `when` on this host | Error.                                 |
-| A runtime binding points to a disabled or excluded resource               | Error.                                 |
+| A required runtime is bound to a disabled or excluded resource            | Error.                                 |
+| A resource that provides a runtime for a plugin is skipped                | The plugin's resources are skipped.    |
 
 The resource rules above apply to enabled resources. The dependencies and the
-plugin of a disabled resource are not checked, and runtime bindings are checked
-only for enabled plugins.
+plugin of a disabled resource are not checked. Reginald resolves
+[runtimes](#runtimes) only for enabled plugins that handle at least one enabled
+resource on this host.
 
 Reginald does not look up disabled plugins on disk so their manifests do not
 need to exist. It also does not expand or check the paths of a disabled plugin,
 so they may refer to variables that are not set. The same applies to the
 `params` of every resource that is known to be skipped before the run starts:
 one that is disabled, whose plugin is disabled, or that depends on such a
-resource directly or through other resources. [Names](#names) are still checked.
+resource directly, through other resources, or through a [runtime](#runtimes).
+[Names](#names) are still checked.
 
 ## Variable expansion
 

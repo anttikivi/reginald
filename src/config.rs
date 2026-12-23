@@ -32,6 +32,8 @@ use raw::{PluginOverride, RawConfig, RawPlugin, RawResource, ResourceOverride};
 #[derive(Debug)]
 pub struct Config {
     excluded_plugins: BTreeSet<String>,
+    excluded_resources: BTreeSet<String>,
+    home: Option<PathBuf>,
     host: Host,
     jobs: usize,
     log_level: LevelFilter,
@@ -60,14 +62,19 @@ impl Config {
         let log_level = opts.log_level.unwrap_or(raw.log_level);
         let plugin_path =
             resolve_plugin_path(raw.plugin_path, opts.plugin_path.as_deref(), &var, home)?;
-        let ResolvedPlugins {
+        let HostEntries {
             active: plugins,
             excluded: excluded_plugins,
         } = resolve_plugins(raw.plugins, overrides.plugins, host, &var, home)?;
-        let resources = resolve_resources(raw.resources, overrides.resources, host)?;
+        let HostEntries {
+            active: resources,
+            excluded: excluded_resources,
+        } = resolve_resources(raw.resources, overrides.resources, host)?;
 
         Ok(Config {
             excluded_plugins,
+            excluded_resources,
+            home: home.map(Path::to_owned),
             host,
             jobs,
             log_level,
@@ -83,6 +90,27 @@ impl Config {
 
     pub(crate) fn is_plugin_excluded(&self, name: &str) -> bool {
         self.excluded_plugins.contains(name)
+    }
+
+    pub(crate) fn is_resource_excluded(&self, name: &str) -> bool {
+        self.excluded_resources.contains(name)
+    }
+
+    /// Expands a required runtime path with the same home directory as the
+    /// plugin paths. Unused bindings are never expanded.
+    pub(crate) fn resolve_runtime_path(
+        &self,
+        plugin: &str,
+        capability: &str,
+        path: &Path,
+        var: &impl Fn(&str) -> Option<OsString>,
+    ) -> Result<PathBuf> {
+        resolve_path(
+            path,
+            format_args!("plugin {plugin:?} runtime {capability:?} path"),
+            var,
+            self.home.as_deref(),
+        )
     }
 
     /// Maximum number of concurrent plugins, or zero for no limit.
@@ -148,6 +176,7 @@ impl Plugin {
         self.path.as_deref()
     }
 
+    /// Bindings after overrides, with paths and resource names as written.
     #[must_use]
     pub fn runtimes(&self) -> &BTreeMap<String, Binding> {
         &self.runtimes
@@ -216,8 +245,8 @@ pub struct LoadOptions {
     pub plugin_path: Option<Vec<PathBuf>>,
 }
 
-/// Loads the configuration file and resolves path expansion, overrides from
-/// `opts`, and default plugin paths. Resource parameters are not expanded.
+/// Loads the configuration file, applies overrides and resolves plugin paths.
+/// Runtime bindings and resource parameters are resolved after plugin collection.
 ///
 /// Environment variables are read only through `var`. `home` is the user's home
 /// directory. It can be `None` if it is not known, which is an error only if
@@ -305,8 +334,8 @@ fn resolve_path(
     Ok(path)
 }
 
-struct ResolvedPlugins {
-    active: BTreeMap<String, Plugin>,
+struct HostEntries<T> {
+    active: BTreeMap<String, T>,
     excluded: BTreeSet<String>,
 }
 
@@ -316,7 +345,7 @@ fn resolve_plugins(
     host: Host,
     var: impl Fn(&str) -> Option<OsString>,
     home: Option<&Path>,
-) -> Result<ResolvedPlugins> {
+) -> Result<HostEntries<Plugin>> {
     for (key, overrides) in plugin_overrides {
         let plugin = raw_plugins
             .get_mut(&key)
@@ -336,7 +365,7 @@ fn resolve_plugins(
 
     let mut active = BTreeMap::new();
     let mut excluded = BTreeSet::new();
-    for (k, mut p) in raw_plugins {
+    for (k, p) in raw_plugins {
         if !p.when.matches(host) {
             excluded.insert(k);
             continue;
@@ -356,16 +385,6 @@ fn resolve_plugins(
             .path
             .map(|p| resolve_path(&p, format_args!("plugin {k:?} path"), &var, home))
             .transpose()?;
-        for (name, binding) in &mut p.runtimes {
-            if let Binding::Path(rp) = binding {
-                *rp = resolve_path(
-                    rp,
-                    format_args!("plugin {k:?} runtime {name:?} path"),
-                    &var,
-                    home,
-                )?;
-            }
-        }
         active.insert(
             k,
             Plugin {
@@ -376,14 +395,14 @@ fn resolve_plugins(
         );
     }
 
-    Ok(ResolvedPlugins { active, excluded })
+    Ok(HostEntries { active, excluded })
 }
 
 fn resolve_resources(
     mut raw_resources: BTreeMap<String, RawResource>,
     resource_overrides: BTreeMap<String, Vec<ResourceOverride>>,
     host: Host,
-) -> Result<BTreeMap<String, Resource>> {
+) -> Result<HostEntries<Resource>> {
     for (key, overrides) in resource_overrides {
         let resource = raw_resources
             .get_mut(&key)
@@ -423,20 +442,23 @@ fn resolve_resources(
         }
     }
 
-    Ok(raw_resources
-        .into_iter()
-        .filter(|(_, r)| r.when.matches(host))
-        .map(|(k, r)| {
-            (
-                k,
-                Resource {
-                    depends_on: r.depends_on,
-                    enable: r.enable,
-                    params: r.params,
-                    provides: r.provides,
-                    ty: r.ty,
-                },
-            )
-        })
-        .collect())
+    let mut active = BTreeMap::new();
+    let mut excluded = BTreeSet::new();
+    for (name, r) in raw_resources {
+        if !r.when.matches(host) {
+            excluded.insert(name);
+            continue;
+        }
+        active.insert(
+            name,
+            Resource {
+                depends_on: r.depends_on,
+                enable: r.enable,
+                params: r.params,
+                provides: r.provides,
+                ty: r.ty,
+            },
+        );
+    }
+    Ok(HostEntries { active, excluded })
 }
