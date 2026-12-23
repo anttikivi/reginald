@@ -30,11 +30,11 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 tempfile = "=3.27.0"
 
 [build-dependencies]
-git2 = { version = "0.21.0", default-features = false }
+git2 = { version = "0.22.0", default-features = false }
 jiff = "1.0.3"
 semver = "1.0.28"
 serde_json = "1.0.154"
-versolve = "0.4.1"
+versolve = "0.5.0"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.101.0", features = [
