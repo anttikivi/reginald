@@ -15,7 +15,7 @@ use std::{
 };
 
 use serde_json::{Map, Value};
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::{
     config::{self, Binding, Config},
@@ -195,9 +195,10 @@ impl Display for SkipReason<'_> {
 /// `config`, is excluded by `when` on this host, was not loaded in `plugins`,
 /// or does not have the resource's type, if a resource provides a capability
 /// required by its own plugin, if a runtime of a plugin that handles an enabled
-/// resource cannot be resolved, if enabled resources depend on each other in a
-/// cycle, or if the parameters of a resource that is not skipped cannot be
-/// expanded. The type cannot be checked if the plugin is disabled.
+/// resource cannot be resolved or is bound without the plugin requiring it, if
+/// enabled resources depend on each other in a cycle, or if the parameters of a
+/// resource that is not skipped cannot be expanded. The type cannot be checked
+/// if the plugin is disabled.
 pub fn resolve<'a>(
     config: &'a Config,
     plugins: &'a [Plugin],
@@ -421,10 +422,11 @@ fn resolve_runtimes<'a>(
     let bindings = config.plugins().get(name).map(config::Plugin::runtimes);
     for capability in bindings.into_iter().flat_map(BTreeMap::keys) {
         if !plugin.requires().contains(capability) {
-            warn!(
-                plugin = name,
-                capability, "ignoring binding for a runtime that the plugin does not require"
-            );
+            return Err(Error::UnusedBinding {
+                plugin: name.to_owned(),
+                capability: capability.clone(),
+                required: plugin.requires().to_vec(),
+            });
         }
     }
 

@@ -40,7 +40,8 @@ pub enum Error {
         resource: String,
         reason: String,
     },
-    /// Error for an enabled plugin in `config` that was not passed in `plugins`.
+    /// Error for an enabled plugin in `config` that was not passed in
+    /// `plugins`.
     #[error("enabled plugin {plugin:?} for resource {resource:?} was not loaded")]
     MissingPlugin { resource: String, plugin: String },
     /// Error for a required capability that no enabled resource provides.
@@ -85,6 +86,17 @@ pub enum Error {
         ty: String,
         supported: Vec<String>,
     },
+    /// Error for a runtime binding that the plugin does not require, which is
+    /// most likely a typo.
+    #[error(
+        "plugin {plugin:?} binds runtime {capability:?}, which it does not require; it requires {}",
+        required_list(.required)
+    )]
+    UnusedBinding {
+        plugin: String,
+        capability: String,
+        required: Vec<String>,
+    },
 }
 
 fn name_list(names: &[String]) -> String {
@@ -116,4 +128,12 @@ fn step_list(steps: &[String]) -> String {
         let _ = write!(out, "\n  {step}");
         out
     })
+}
+
+fn required_list(required: &[String]) -> String {
+    if required.is_empty() {
+        "no runtimes".to_owned()
+    } else {
+        name_list(required)
+    }
 }

@@ -932,33 +932,31 @@ type = "python.install"
 }
 
 #[test]
-fn unused_bindings_do_not_expand_paths_or_check_targets() {
-    assert_runtimes(
-        r#"
-[plugins.backup.runtimes]
-python = { resource = "py" }
-node = { resource = "missing" }
-ruby = { path = "$UNSET" }
-perl = { path = "" }
-go = { resource = "off" }
-java = { resource = "other" }
+fn bindings_that_the_plugin_does_not_require_are_errors() {
+    // The misspelled name is reported instead of the missing provider, and
+    // instead of any problems with what it is bound to.
+    for binding in [
+        "path = '/bin/python3'",
+        "path = '$UNSET'",
+        "resource = 'missing'",
+    ] {
+        let err = resolve_error(&format!(
+            "[plugins.backup.runtimes]\npyton = {{ {binding} }}\n[resources.job]\ntype = 'backup.job'"
+        ));
+        assert_eq!(
+            err.to_string(),
+            r#"plugin "backup" binds runtime "pyton", which it does not require; it requires "python""#,
+            "{binding}"
+        );
+    }
 
-[plugins.python]
-[resources.py]
-type = "python.install"
-[resources.job]
-type = "backup.job"
-[resources.off]
-type = "python.install"
-enable = false
-[resources.other]
-type = "python.install"
-when = { os = "macos" }
-"#,
-        "backup",
-        &[("python", Runtime::Resource("py"))],
-        "job",
-        &["py"],
+    let message = resolve_error(
+        "[plugins.file.runtimes]\nnode = { path = '/bin/node' }\n[resources.app]\ntype = 'file.link'",
+    )
+    .to_string();
+    assert_eq!(
+        message,
+        r#"plugin "file" binds runtime "node", which it does not require; it requires no runtimes"#
     );
 }
 
@@ -1156,26 +1154,6 @@ depends-on = ["off"]
             ]
         );
     });
-}
-
-#[test]
-fn bindings_that_the_plugin_does_not_require_are_ignored() {
-    assert_runtimes(
-        r#"
-[plugins.file.runtimes]
-node = { resource = "other" }
-
-[resources.app]
-type = "file.link"
-
-[resources.other]
-type = "file.link"
-"#,
-        "file",
-        &[],
-        "app",
-        &[],
-    );
 }
 
 #[test]

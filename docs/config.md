@@ -341,10 +341,9 @@ Each runtime binding is a table with a single key:
 | `path`     | Path to the executable. `~` and environment variables are [expanded](#variable-expansion). Must exist when the plugin starts. |
 | `resource` | Name of a resource that provides the capability. Must be enabled and match the current host.                                  |
 
-When resolving a plugin's runtimes, Reginald warns about bindings for
-capabilities the plugin does not require. It ignores those bindings without
-expanding their paths or looking up their resources. The binding's structure and
-[names](#names) are still checked when the config is read.
+Binding a capability that the plugin does not require is an error, since it is
+most likely a typo. Like the steps above, this is checked for plugins that
+handle at least one enabled resource on this host.
 
 `reginald list` reads plugin manifests without resolving runtimes, so it doesn't
 check binding targets or expand runtime paths. Use `reginald check` for that.
