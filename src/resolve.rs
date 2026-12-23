@@ -7,7 +7,7 @@ mod tests;
 pub use error::Error;
 
 use std::{
-    collections::{BTreeMap, VecDeque, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     ffi::OsString,
     fmt::{self, Display, Formatter},
 };
@@ -34,6 +34,7 @@ pub struct Runnable<'a> {
     config: &'a config::Resource,
     params: Map<String, Value>,
     plugin: &'a Plugin,
+    provides: BTreeSet<&'a str>,
 }
 
 impl<'a> Runnable<'a> {
@@ -52,6 +53,13 @@ impl<'a> Runnable<'a> {
     #[must_use]
     pub fn plugin(&self) -> &'a Plugin {
         self.plugin
+    }
+
+    /// The capabilities the resource provides, both those of its type and those
+    /// listed in the config.
+    #[must_use]
+    pub fn provides(&self) -> &BTreeSet<&'a str> {
+        &self.provides
     }
 }
 
@@ -116,6 +124,9 @@ pub fn resolve<'a>(
         }
     }
 
+    let providers = collect_providers(config, &plugins);
+    debug!(?providers, "collected capability providers");
+
     propagate_skips(config.resources(), &mut skips);
 
     let mut resources = BTreeMap::new();
@@ -131,6 +142,7 @@ pub fn resolve<'a>(
                 config: resource,
                 params,
                 plugin,
+                provides: provided_capabilities(resource, Some(plugin)),
             };
             resources.insert(name, Resource::Runnable(runnable));
         }
@@ -197,6 +209,46 @@ fn find_plugin<'a>(
     }
 
     Ok(Some(plugin))
+}
+
+/// Maps each capability to the names of the enabled resources that provide it,
+/// in alphabetical order.
+///
+/// More than one provider is not an error here because it only matters if a
+/// plugin requires the capability and does not bind it. Resources that are
+/// skipped for another reason than being disabled are included so that a
+/// missing provider can be told apart from a skipped one.
+fn collect_providers<'a>(
+    config: &'a Config,
+    plugins: &BTreeMap<&str, &'a Plugin>,
+) -> BTreeMap<&'a str, Vec<&'a str>> {
+    let mut providers: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (name, resource) in config.resources() {
+        if !resource.enable() {
+            continue;
+        }
+        let plugin = plugins.get(resource.ty().0).copied();
+        for capability in provided_capabilities(resource, plugin) {
+            providers.entry(capability).or_default().push(name.as_str());
+        }
+    }
+    providers
+}
+
+/// Returns the capabilities from the manifest type of `resource` and from the
+/// config. If the plugin is disabled, `plugin` is `None` and only the ones in
+/// the config are known.
+fn provided_capabilities<'a>(
+    resource: &'a config::Resource,
+    plugin: Option<&'a Plugin>,
+) -> BTreeSet<&'a str> {
+    plugin
+        .map(|p| p.provides(resource.ty().1))
+        .unwrap_or_default()
+        .iter()
+        .chain(resource.provides())
+        .map(String::as_str)
+        .collect()
 }
 
 /// Adds every resource that directly or transitively depends on one in `skips`.

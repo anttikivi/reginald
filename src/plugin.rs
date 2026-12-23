@@ -74,6 +74,17 @@ impl Plugin {
         self.manifest.resources.contains_key(ty)
     }
 
+    /// The capabilities that every resource of the type `ty` provides. Empty if
+    /// the plugin does not have the type.
+    #[must_use]
+    pub fn provides(&self, ty: &str) -> &[String] {
+        self.manifest
+            .resources
+            .get(ty)
+            .map(|r| r.provides.as_slice())
+            .unwrap_or_default()
+    }
+
     /// The names of the resource types the plugin handles.
     pub fn resource_types(&self) -> impl Iterator<Item = &str> {
         self.manifest.resources.keys().map(String::as_str)

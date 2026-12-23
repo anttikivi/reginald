@@ -164,7 +164,7 @@ pub(super) struct Resource {
     #[expect(dead_code, reason = "will be used")]
     description: Option<String>,
     #[serde(default)]
-    provides: Vec<String>,
+    pub(super) provides: Vec<String>,
 }
 
 /// Version 0 of the manifest file format.

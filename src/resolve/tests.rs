@@ -12,10 +12,15 @@ use crate::{
 const HOST: Host = Host::new(Arch::X86_64, Os::Linux);
 
 /// Loads `data` as the config file with the plugins `file`, which has the types
-/// `copy` and `link`, and `empty`, which has none, and passes them to `check`.
+/// `copy` and `link`, `python`, whose type `install` provides `pip` and
+/// `python`, and `empty`, which has no types, and passes them to `check`.
 fn with_config<T>(data: &str, check: impl FnOnce(&Config, &[Plugin]) -> T) -> T {
     let dir = TempDir::new().unwrap();
-    for (name, resources) in [("file", "copy = {}, link = {}"), ("empty", "")] {
+    for (name, resources) in [
+        ("file", "copy = {}, link = {}"),
+        ("python", "install = { provides = ['python', 'pip'] }"),
+        ("empty", ""),
+    ] {
         let plugin_dir = dir.path().join(name);
         fs::create_dir(&plugin_dir).unwrap();
         let manifest = format!(
@@ -517,4 +522,100 @@ depends-on = ["x"]
             ("y", None),
         ],
     );
+}
+
+/// Asserts the providers of every capability that has any.
+fn assert_providers(data: &str, expected: &[(&str, &[&str])]) {
+    with_config(data, |config, plugins| {
+        let plugins = plugins.iter().map(|p| (p.name(), p)).collect();
+        let providers = collect_providers(config, &plugins);
+        let actual: Vec<_> = providers
+            .iter()
+            .map(|(capability, names)| (*capability, names.as_slice()))
+            .collect();
+        assert_eq!(actual, expected);
+    });
+}
+
+#[test]
+fn providers_come_from_resource_types_and_the_config() {
+    assert_providers(
+        r#"
+[plugins.file]
+[plugins.python]
+
+[resources.b-python]
+type = "python.install"
+provides = ["uv", "python"]
+
+[resources.a-python]
+type = "file.link"
+provides = ["python"]
+
+[resources.none]
+type = "file.link"
+"#,
+        &[
+            ("pip", &["b-python"]),
+            ("python", &["a-python", "b-python"]),
+            ("uv", &["b-python"]),
+        ],
+    );
+}
+
+#[test]
+fn providers_include_only_enabled_resources_on_this_host() {
+    // The type of `plugin-off` is not known, and `skipped` is enabled even
+    // though it does not run.
+    assert_providers(
+        r#"
+[plugins.file]
+[plugins.python]
+enable = false
+
+[resources.disabled]
+type = "file.link"
+enable = false
+provides = ["node"]
+
+[resources.excluded]
+type = "file.link"
+when = { os = "windows" }
+provides = ["node"]
+
+[resources.plugin-off]
+type = "python.install"
+provides = ["uv"]
+
+[resources.skipped]
+type = "file.link"
+depends-on = ["disabled"]
+provides = ["ruby"]
+"#,
+        &[("ruby", &["skipped"]), ("uv", &["plugin-off"])],
+    );
+}
+
+#[test]
+fn runnable_resources_have_all_their_capabilities() {
+    let data = r#"
+[plugins.python]
+
+[resources.app]
+type = "python.install"
+provides = ["uv", "python"]
+
+[[override.resources.app]]
+provides = ["ruff"]
+"#;
+    with_config(data, |config, plugins| {
+        let resources = resolve(config, plugins, no_env).unwrap();
+        let Resource::Runnable(app) = &resources["app"] else {
+            panic!("unexpected: {resources:?}");
+        };
+        assert_eq!(
+            app.provides(),
+            &BTreeSet::from(["pip", "python", "ruff", "uv"])
+        );
+    });
 }

@@ -170,7 +170,6 @@ pub struct Resource {
     enable: bool,
     depends_on: Vec<String>,
     params: Table,
-    #[cfg_attr(not(test), expect(dead_code, reason = "will be used"))]
     provides: Vec<String>,
     ty: (String, String),
 }
@@ -194,6 +193,12 @@ impl Resource {
         var: &impl Fn(&str) -> Option<OsString>,
     ) -> result::Result<Map<String, Value>, String> {
         expand::expand_params(&self.params, var)
+    }
+
+    /// The capabilities the resource provides in addition to those of its type.
+    #[must_use]
+    pub fn provides(&self) -> &[String] {
+        &self.provides
     }
 
     /// The names of the plugin and the resource type in it.
