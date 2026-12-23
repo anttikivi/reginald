@@ -17,7 +17,7 @@ const WINDOWS_X86_64: Host = Host::new(Arch::X86_64, Os::Windows);
 
 fn config_for(data: &str, opts: &LoadOptions, host: Host, vars: &[(&str, &str)]) -> Result<Config> {
     let raw = RawConfig::parse(data, Path::new("reginald.toml"))?;
-    Config::new(raw, opts, host, fake_env(vars), Path::new(HOME))
+    Config::new(raw, opts, host, fake_env(vars), Some(Path::new(HOME)))
 }
 
 fn config(data: &str, opts: &LoadOptions, vars: &[(&str, &str)]) -> Result<Config> {
@@ -90,9 +90,15 @@ fn plugin_path_default_to_platform_dirs() {
     let dirs = cfg.plugin_path();
     assert_eq!(
         dirs,
-        paths::default_plugin_path(fake_env(&vars), env::home_dir())
+        paths::default_plugin_path(fake_env(&vars), Some(Path::new(HOME)))
     );
     assert_eq!(dirs.first(), Some(&PathBuf::from("/xdg/reginald/plugins")));
+
+    let without_xdg = config("", &LoadOptions::default(), &[]).unwrap();
+    assert_eq!(
+        without_xdg.plugin_path().first(),
+        Some(&Path::new(HOME).join(".local/share/reginald/plugins"))
+    );
 }
 
 #[cfg(windows)]
@@ -894,10 +900,66 @@ path = "$PLUGIN_DIR/file"
         &opts,
         LINUX_X86_64,
         fake_env(&[("PLUGIN_DIR", "/opt")]),
-        Path::new(HOME),
+        Some(Path::new(HOME)),
     )
     .unwrap();
     assert_eq!(cfg.log_level(), LevelFilter::INFO);
     assert_eq!(cfg.plugin_path(), [PathBuf::from("/home/u/plugins")]);
     assert_eq!(cfg.plugins()["file"].path(), Some(Path::new("/opt/file")));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn load_searches_config_file_with_the_given_environment_and_home() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path().join("home");
+    let xdg = dir.path().join("xdg");
+    for (config_dir, jobs) in [(home.join(".config"), 11), (xdg.clone(), 12)] {
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(config_dir.join("reginald.toml"), format!("jobs = {jobs}\n")).unwrap();
+    }
+
+    let load_jobs = |vars: &[(&str, &str)], home_dir| {
+        load(
+            &LoadOptions::default(),
+            LINUX_X86_64,
+            fake_env(vars),
+            home_dir,
+        )
+        .unwrap()
+        .jobs()
+    };
+    let vars = [("XDG_CONFIG_HOME", xdg.to_str().unwrap())];
+    assert_eq!(load_jobs(&[], Some(&home)), 11);
+    assert_eq!(load_jobs(&vars, Some(&home)), 12);
+    assert_eq!(load_jobs(&vars, None), 12);
+}
+
+#[test]
+fn unknown_home_is_an_error_only_if_it_is_used() {
+    let without_home = |data: &str| {
+        let raw = RawConfig::parse(data, Path::new("reginald.toml"))?;
+        let opts = LoadOptions::default();
+        Config::new(raw, &opts, LINUX_X86_64, fake_env(&[]), None)
+    };
+
+    let cfg = without_home("plugin-path = 'plugins'\n[plugins.file]\npath = '/file'").unwrap();
+    assert_eq!(cfg.plugin_path(), [PathBuf::from("plugins")]);
+    assert!(
+        without_home("").is_ok(),
+        "default plugin path should not require a home directory"
+    );
+
+    for data in [
+        "plugin-path = '~/plugins'",
+        "[plugins.file]\npath = '~/file'",
+        "[plugins.file.runtimes]\npython = { path = '~/python' }",
+    ] {
+        match without_home(data) {
+            Err(Error::VariableExpansion { reason, .. }) => {
+                assert_eq!(reason, "home directory is not known", "{data}");
+            }
+            r => panic!("unexpected result for {data}: {r:?}"),
+        }
+    }
 }

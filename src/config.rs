@@ -8,8 +8,6 @@ mod when;
 
 pub use error::Error;
 
-#[cfg(not(windows))]
-use std::env;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -46,7 +44,7 @@ impl Config {
         opts: &LoadOptions,
         host: Host,
         var: impl Fn(&str) -> Option<OsString>,
-        home: &Path,
+        home: Option<&Path>,
     ) -> Result<Self> {
         let overrides = mem::take(&mut raw.overrides);
         for o in when::active_overrides(overrides.global, host, |o| &o.when) {
@@ -174,6 +172,10 @@ pub struct LoadOptions {
 /// Loads the configuration file and resolves path expansion, overrides from
 /// `opts`, and default plugin paths.
 ///
+/// Environment variables are read only through `var`. `home` is the user's home
+/// directory. It can be `None` if it is not known, which is an error only if
+/// the config file uses `~`.
+///
 /// # Errors
 ///
 /// Returns an error if the config file cannot be found, read, or parsed, if
@@ -183,9 +185,17 @@ pub fn load(
     opts: &LoadOptions,
     host: Host,
     var: impl Fn(&str) -> Option<OsString>,
-    home: &Path,
+    home: Option<&Path>,
 ) -> Result<Config> {
-    let (config_data, config_path) = paths::read_file(opts.config_file.clone())?;
+    let (config_data, config_path) = if let Some(path) = &opts.config_file {
+        paths::read_file(path)?
+    } else {
+        #[cfg(windows)]
+        let paths = paths::search_paths(known_folder::path);
+        #[cfg(not(windows))]
+        let paths = paths::search_paths(&var, home);
+        paths::read_first(paths)?
+    };
     info!(path = %config_path.display(), "read config file");
     Config::new(
         RawConfig::parse(&config_data, &config_path)?,
@@ -204,7 +214,7 @@ fn resolve_plugin_path(
     raw_plugin_path: Option<Vec<PathBuf>>,
     opts_plugin_path: Option<&[PathBuf]>,
     var: impl Fn(&str) -> Option<OsString>,
-    home: &Path,
+    home: Option<&Path>,
 ) -> Result<Vec<PathBuf>> {
     if let Some(paths) = opts_plugin_path {
         Ok(paths.to_vec())
@@ -217,7 +227,7 @@ fn resolve_plugin_path(
         #[cfg(windows)]
         let paths = paths::default_plugin_path(known_folder::path);
         #[cfg(not(windows))]
-        let paths = paths::default_plugin_path(&var, env::home_dir());
+        let paths = paths::default_plugin_path(&var, home);
         Ok(paths)
     }
 }
@@ -230,7 +240,7 @@ fn resolve_path(
     raw: &Path,
     field: impl Display,
     var: impl Fn(&str) -> Option<OsString>,
-    home: &Path,
+    home: Option<&Path>,
 ) -> Result<PathBuf> {
     let path = expand::expand_path(raw, var, home)?;
     if path.as_os_str().is_empty() {
@@ -252,7 +262,7 @@ fn resolve_plugins(
     plugin_overrides: BTreeMap<String, Vec<PluginOverride>>,
     host: Host,
     var: impl Fn(&str) -> Option<OsString>,
-    home: &Path,
+    home: Option<&Path>,
 ) -> Result<BTreeMap<String, Plugin>> {
     for key in raw_plugins.keys().chain(plugin_overrides.keys()) {
         if !crate::is_valid_name(key) {

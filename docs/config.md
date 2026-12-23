@@ -473,7 +473,9 @@ variable can be set to an empty value, but a path that is empty after expansion
 is an error.
 
 `~` expands to the user's home directory when it makes up the entire value or is
-immediately followed by a path separator. `~user` syntax is not supported.
+immediately followed by a path separator. `~user` syntax is not supported. Using
+`~` is an error if the home directory cannot be determined or is not an absolute
+path.
 
 Expansion runs after overrides are applied, and only for entries that match the
 current host.

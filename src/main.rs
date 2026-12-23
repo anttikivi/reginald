@@ -35,8 +35,6 @@ enum Error {
     Cli(#[from] cli::Error),
     #[error(transparent)]
     Core(#[from] reginald::Error),
-    #[error("could not determine the home directory")]
-    Home,
     #[error("failed to write the output as JSON")]
     Json(#[source] serde_json::Error),
     #[error("subcommand \"{0}\" is not yet implemented")]
@@ -59,7 +57,6 @@ impl Error {
             }
             Self::Core(reginald::Error::Config(_)) => ExitCode::from(2),
             Self::Core(reginald::Error::Plugin(_)) => ExitCode::FAILURE,
-            Self::Home => ExitCode::FAILURE,
             Self::Json(_) => ExitCode::FAILURE,
             Self::Unimplemented(_) => ExitCode::FAILURE,
             Self::Write(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
@@ -141,12 +138,9 @@ fn run() -> Result<(), Error> {
         return Ok(());
     };
 
-    let config = config::load(
-        &load_options,
-        HOST,
-        |s| env::var_os(s),
-        &env::home_dir().ok_or(Error::Home)?,
-    )?;
+    // A relative `HOME` would make `~` depend on the current directory.
+    let home = env::home_dir().filter(|p| p.is_absolute());
+    let config = config::load(&load_options, HOST, |s| env::var_os(s), home.as_deref())?;
 
     debug!(
         jobs = config.jobs(),

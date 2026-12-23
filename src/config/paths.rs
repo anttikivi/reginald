@@ -1,12 +1,17 @@
 #[cfg(not(windows))]
 use std::{env, ffi::OsString};
-use std::{fs, io::ErrorKind, iter, path::PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    iter,
+    path::{Path, PathBuf},
+};
 
 use tracing::{info, trace, warn};
 
 use super::error::{Error, Result};
 #[cfg(windows)]
-use crate::known_folder::{self, Folder};
+use crate::known_folder::Folder;
 
 const DIRECTORY_NAME: &str = "reginald";
 #[cfg(not(windows))]
@@ -52,7 +57,7 @@ impl Xdg {
     /// The `*_DIRS` defaults are only used if the variable is unset or empty.
     /// Relative entries in the list are skipped one by one, so a list without
     /// any valid entries means that there are no system directories.
-    fn dirs(&self, var: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    fn dirs(&self, var: impl Fn(&str) -> Option<OsString>, home: Option<&Path>) -> Vec<PathBuf> {
         let mut dirs = Vec::new();
 
         let user = var(self.home_var)
@@ -101,7 +106,7 @@ pub(super) fn default_plugin_path(folder: impl Fn(Folder) -> Option<PathBuf>) ->
 #[cfg(not(windows))]
 pub(super) fn default_plugin_path(
     var: impl Fn(&str) -> Option<OsString>,
-    home: Option<PathBuf>,
+    home: Option<&Path>,
 ) -> Vec<PathBuf> {
     unique(
         XDG_DATA
@@ -111,39 +116,27 @@ pub(super) fn default_plugin_path(
     )
 }
 
-/// Reads the configuration file data as a string from the first valid
-/// configuration file path it finds. Checks the user-supplied (via command-line
-/// option or environment variable) value `path` first. If `path` is `Some`,
-/// fails if a configuration file cannot be opened at that path. Otherwise,
-/// checks the default paths and returns the first one that was found. The order
-/// is determined by [`search_paths`].
+/// Reads the config file at `path`, which the user has given explicitly.
 ///
-/// If finding, opening, and reading the file is successful, returns a tuple
-/// containing the contents of the file as a [`String`] and the path that was
-/// used as a [`PathBuf`].
-pub(super) fn read_file(path: Option<PathBuf>) -> Result<(String, PathBuf)> {
-    if let Some(p) = path {
-        trace!(path = %p.display(), "trying user-supplied config file");
-        return match fs::read_to_string(&p) {
-            Ok(s) => Ok((s, p)),
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                Err(Error::FileNotFound { path: p, source: e })
-            }
-            Err(e) => Err(Error::Read { path: p, source: e }),
-        };
+/// Returns the contents of the file and `path`.
+pub(super) fn read_file(path: &Path) -> Result<(String, PathBuf)> {
+    trace!(path = %path.display(), "trying user-supplied config file");
+    let path = path.to_path_buf();
+    match fs::read_to_string(&path) {
+        Ok(s) => Ok((s, path)),
+        Err(source) if source.kind() == ErrorKind::NotFound => {
+            Err(Error::FileNotFound { path, source })
+        }
+        Err(source) => Err(Error::Read { path, source }),
     }
-
-    #[cfg(windows)]
-    let paths = search_paths(known_folder::path);
-    #[cfg(not(windows))]
-    let paths = search_paths(|name| env::var_os(name), env::home_dir());
-
-    read_first(paths)
 }
 
 /// Reads the first readable file in `paths`, warning about the other existing
 /// files that it shadows.
-fn read_first(paths: Vec<PathBuf>) -> Result<(String, PathBuf)> {
+///
+/// Returns the contents of the file and its path. The default paths are
+/// determined by [`search_paths`].
+pub(super) fn read_first(paths: Vec<PathBuf>) -> Result<(String, PathBuf)> {
     let mut chosen = None;
     let mut others = Vec::new();
     for path in &paths {
@@ -199,7 +192,7 @@ fn read_first(paths: Vec<PathBuf>) -> Result<(String, PathBuf)> {
 /// The machine-local folder comes first so that it overrides the roaming one,
 /// and the folder shared by all users comes last.
 #[cfg(windows)]
-fn search_paths(folder: impl Fn(Folder) -> Option<PathBuf>) -> Vec<PathBuf> {
+pub(super) fn search_paths(folder: impl Fn(Folder) -> Option<PathBuf>) -> Vec<PathBuf> {
     unique(
         [
             Folder::LocalAppData,
@@ -217,7 +210,10 @@ fn search_paths(folder: impl Fn(Folder) -> Option<PathBuf>) -> Vec<PathBuf> {
 /// Follows the XDG Base Directory Specification: the user config directory
 /// comes first, then the system config directories.
 #[cfg(not(windows))]
-fn search_paths(var: impl Fn(&str) -> Option<OsString>, home: Option<PathBuf>) -> Vec<PathBuf> {
+pub(super) fn search_paths(
+    var: impl Fn(&str) -> Option<OsString>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
     unique(XDG_CONFIG.dirs(var, home).into_iter().flat_map(|p| {
         [
             p.join(DIRECTORY_NAME).join(IN_DIRECTORY_FILE_NAME),
@@ -240,8 +236,6 @@ fn unique(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use tempfile::TempDir;
 
     use super::*;
@@ -315,7 +309,7 @@ mod tests {
     fn read_file_reads_the_given_file() {
         let dir = TempDir::new().unwrap();
         let a = write(dir.path(), "a.toml", "a");
-        let (s, p) = read_file(Some(a.clone())).unwrap();
+        let (s, p) = read_file(&a).unwrap();
         assert_eq!((s.as_str(), p), ("a", a));
     }
 
@@ -323,7 +317,7 @@ mod tests {
     fn read_file_reports_missing_given_file() {
         let dir = TempDir::new().unwrap();
         let a = dir.path().join("a.toml");
-        match read_file(Some(a.clone())) {
+        match read_file(&a) {
             Err(Error::FileNotFound { path, .. }) => assert_eq!(path, a),
             r => panic!("unexpected result: {r:?}"),
         }
@@ -332,7 +326,7 @@ mod tests {
     #[test]
     fn read_file_fails_on_other_errors_with_given_file() {
         let dir = TempDir::new().unwrap();
-        match read_file(Some(dir.path().to_path_buf())) {
+        match read_file(dir.path()) {
             Err(Error::Read { path, .. }) => assert_eq!(path, dir.path()),
             r => panic!("unexpected result: {r:?}"),
         }
@@ -345,11 +339,11 @@ mod tests {
         const HOME: &str = "/home/u";
 
         fn search(vars: &[(&str, &str)], home: Option<&str>) -> Vec<PathBuf> {
-            search_paths(fake_env(vars), home.map(PathBuf::from))
+            search_paths(fake_env(vars), home.map(Path::new))
         }
 
         fn plugins(vars: &[(&str, &str)], home: Option<&str>) -> Vec<PathBuf> {
-            default_plugin_path(fake_env(vars), home.map(PathBuf::from))
+            default_plugin_path(fake_env(vars), home.map(Path::new))
         }
 
         /// The config file candidates in `dirs`, in order.
