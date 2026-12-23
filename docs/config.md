@@ -88,8 +88,10 @@ It is also passed to plugins as `base_dir` for resolving relative paths inside
 ## Settings and their precedence
 
 Several top-level settings can be configured via CLI flags, environment
-variables, or the configuration file. The highest-precedence source that sets a
-value wins:
+variables, or the configuration file. Global CLI flags may be passed before or
+after the subcommand; repeatable flags (`-C`, `-P`, `-v`) accumulate in order.
+Other flags may be given only once, counting both sides of the subcommand. The
+highest-precedence source that sets a value wins:
 
 1. Command-line flag
 2. Environment variable

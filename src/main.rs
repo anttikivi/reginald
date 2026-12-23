@@ -5,16 +5,21 @@ use std::{
     env,
     fmt::{Display, Write as _},
     io::{self, ErrorKind, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use clap::{CommandFactory, Parser};
-use reginald::{config, host::Host, plugin, version};
+use reginald::{
+    config,
+    host::Host,
+    plugin::{self, Plugin},
+    version,
+};
+use serde::Serialize;
 use thiserror::Error;
 use tracing::{debug, info, warn};
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, ListFormat};
 
 const HOST: Host = Host::current();
 
@@ -32,6 +37,8 @@ enum Error {
     Core(#[from] reginald::Error),
     #[error("could not determine the home directory")]
     Home,
+    #[error("failed to write the output as JSON")]
+    Json(#[source] serde_json::Error),
     #[error("subcommand \"{0}\" is not yet implemented")]
     Unimplemented(String),
     #[error("failed to write")]
@@ -53,6 +60,7 @@ impl Error {
             Self::Core(reginald::Error::Config(_)) => ExitCode::from(2),
             Self::Core(reginald::Error::Plugin(_)) => ExitCode::FAILURE,
             Self::Home => ExitCode::FAILURE,
+            Self::Json(_) => ExitCode::FAILURE,
             Self::Unimplemented(_) => ExitCode::FAILURE,
             Self::Write(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
             Self::Write(_) => ExitCode::FAILURE,
@@ -87,11 +95,11 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Error> {
-    let cli = Cli::parse();
+    let Cli { command, options } = Cli::parse();
 
-    debug!(?cli, "parsed arguments");
+    debug!(?command, ?options, "parsed arguments");
 
-    let load_options = cli.load_options(|name| env::var_os(name))?;
+    let load_options = options.load_options(|name| env::var_os(name))?;
 
     // Set the level early so that the buffered messages are printed at the
     // requested level even if reading the config file fails.
@@ -99,11 +107,11 @@ fn run() -> Result<(), Error> {
         logger::set_level(level);
     }
 
-    if cli.version {
-        return version::print(cli.verbose > 0).map_err(Error::Write);
+    if options.version {
+        return version::print(options.verbose > 0).map_err(Error::Write);
     }
 
-    for wd in cli.working_directories(|s| env::var_os(s)) {
+    for wd in options.working_directories(|s| env::var_os(s)) {
         debug!(path = %wd.display(), "changing directory");
         env::set_current_dir(&wd).map_err(|e| Error::Chdir {
             path: wd.clone(),
@@ -128,7 +136,7 @@ fn run() -> Result<(), Error> {
 
     debug!(version = version::PLUGIN_PROTOCOL, "plugin protocol");
 
-    let Some(command) = cli.command else {
+    let Some(command) = command else {
         Cli::command().print_help().map_err(Error::Write)?;
         return Ok(());
     };
@@ -158,29 +166,52 @@ fn run() -> Result<(), Error> {
         Command::Apply => {
             return Err(Error::Unimplemented("apply".into()));
         }
-        Command::List => {
-            // TODO: Add option for output format.
-            if plugins.len() == 1 {
-                print_line("loaded 1 plugin")?;
-            } else {
-                print_line(format!("loaded {} plugins", plugins.len()))?;
-            }
-            let mut s = String::new();
-            for plugin in plugins {
-                s.push_str(format!("{}\t{}", plugin.name(), plugin.path().display()).as_str());
-                if let Some(d) = plugin.description() {
-                    s.push_str(format!("\t{d}").as_str());
-                }
-                s.push('\n');
-            }
-            print(s)?;
-        }
+        Command::List(args) => match args.format {
+            ListFormat::Text => print_plugins(&plugins)?,
+            ListFormat::Json => print_plugins_json(&plugins)?,
+        },
         Command::Plan => {
             return Err(Error::Unimplemented("plan".into()));
         }
     }
 
     Ok(())
+}
+
+fn print_plugins(plugins: &[Plugin]) -> Result<(), Error> {
+    if plugins.len() == 1 {
+        print_line("loaded 1 plugin")?;
+    } else {
+        print_line(format!("loaded {} plugins", plugins.len()))?;
+    }
+    let mut s = String::new();
+    for plugin in plugins {
+        s.push_str(format!("{}\t{}", plugin.name(), plugin.path().display()).as_str());
+        if let Some(d) = plugin.description() {
+            s.push_str(format!("\t{d}").as_str());
+        }
+        s.push('\n');
+    }
+    print(s)
+}
+
+fn print_plugins_json(plugins: &[Plugin]) -> Result<(), Error> {
+    #[derive(Serialize)]
+    struct Entry<'a> {
+        name: &'a str,
+        path: &'a Path,
+        description: Option<&'a str>,
+    }
+
+    let entries: Vec<_> = plugins
+        .iter()
+        .map(|p| Entry {
+            name: p.name(),
+            path: p.path(),
+            description: p.description(),
+        })
+        .collect();
+    print_line(serde_json::to_string_pretty(&entries).map_err(Error::Json)?)
 }
 
 fn report(e: &dyn std::error::Error) {
