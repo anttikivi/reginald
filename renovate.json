@@ -20,12 +20,37 @@
       "matchStrings": ["const TAPLO_VERSION: &str = \"(?<currentValue>[^\"]+)\""],
       "depNameTemplate": "taplo-cli",
       "datasourceTemplate": "crate"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the MSRVs marked with `# MSRV:N`, where N is the number of supported minor releases",
+      "managerFilePatterns": ["/(^|/)Cargo\\.toml$/"],
+      "matchStrings": [
+        "(?:^|\\n)rust-version = \"(?<currentValue>[^\"]+)\"[ \\t]*# (?<depName>MSRV:\\d+)\\b"
+      ],
+      "packageNameTemplate": "rust-lang/rust",
+      "datasourceTemplate": "github-releases"
     }
   ],
   "packageRules": [
     {
       "matchManagers": ["github-actions"],
       "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "Ignore patch releases of Rust in the MSRVs. Updates are disabled unless a rule below sets the release age for the marker.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["/^MSRV:/"],
+      "enabled": false,
+      "extractVersion": "^(?<version>\\d+\\.\\d+\\.0)$",
+      "commitMessageTopic": "{{depName}}"
+    },
+    {
+      "description": "Support 5 minor releases of Rust: (5 - 1) releases * 42 days + 1 day",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["MSRV:5"],
+      "enabled": true,
+      "minimumReleaseAge": "169 days"
     }
   ]
 }

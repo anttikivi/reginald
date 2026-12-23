@@ -2,7 +2,7 @@
 name = "reginald"
 version = "0.1.0-dev"
 edition = "2024"
-rust-version = "1.88.0"
+rust-version.workspace = true
 description = "The personal workstation valet"
 repository = "https://github.com/anttikivi/reginald"
 license = "GPL-3.0-or-later"
@@ -49,6 +49,9 @@ workspace = true
 [workspace]
 members = [".", "plugins/echo", "plugins/file", "xtask"]
 default-members = ["."]
+
+[workspace.package]
+rust-version = "1.96.0" # MSRV:5
 
 [workspace.lints.rust]
 unsafe_code = "deny"

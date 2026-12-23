@@ -45,20 +45,36 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
   msrv:
-    name: msrv
-    runs-on: ubuntu-latest
+    name: msrv (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     env:
       REGINALD_BUILD_BRANCH: ${{ github.head_ref || github.ref_name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-      - run: |
-          msrv="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "reginald") | .rust_version')"
-          rustup toolchain install "${msrv}" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=${msrv}" >> "${GITHUB_ENV}"
-      - run: cargo check --locked --workspace --all-targets
+      - name: Check each package with its MSRV
+        run: |
+          cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages | group_by(.rust_version)[]
+              | [.[0].rust_version // error("no rust-version in \(.[0].name)")]
+                + map("--package=" + .name)
+              | join(" ")' |
+            tr -d '\r' |
+            while read -r msrv packages; do
+              echo "Checking with Rust ${msrv}: ${packages}"
+              rustup toolchain install "${msrv}" --profile minimal < /dev/null
+              # shellcheck disable=SC2086 # The packages are separate arguments.
+              cargo "+${msrv}" check --locked --all-targets ${packages} < /dev/null
+            done
+        shell: bash
   deny:
     name: deny
     runs-on: ubuntu-latest
