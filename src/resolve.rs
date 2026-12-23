@@ -24,25 +24,53 @@ use crate::{
 use error::Result;
 use graph::Graph;
 
-/// The resources and runtimes of a config after they have been resolved.
+/// Everything that is needed to run the resources in a config, for both `plan`
+/// and `apply`.
+///
+/// A plan is only created by [`resolve`], so it is always valid:
+///
+/// - The dependencies and dependents of a runnable resource are runnable
+///   resources in the same plan and do not form a cycle.
+/// - The plugin of every runnable resource is in the plan and has a runtime for
+///   each capability that it requires. If the runtime comes from a resource, that
+///   resource is a dependency of every runnable resource of the plugin.
 #[derive(Debug)]
-pub struct Resolution<'a> {
+pub struct ExecutionPlan<'a> {
+    plugins: BTreeMap<&'a str, ResolvedPlugin<'a>>,
     resources: BTreeMap<&'a str, Resource<'a>>,
-    runtimes: BTreeMap<&'a str, BTreeMap<&'a str, Runtime<'a>>>,
 }
 
-impl<'a> Resolution<'a> {
-    /// Every resource in the config by name.
+impl<'a> ExecutionPlan<'a> {
+    /// The plugins that handle at least one runnable resource by name. No other
+    /// plugin has to be started.
+    #[must_use]
+    pub fn plugins(&self) -> &BTreeMap<&'a str, ResolvedPlugin<'a>> {
+        &self.plugins
+    }
+
+    /// Every resource in the config by name, including the skipped ones.
     #[must_use]
     pub fn resources(&self) -> &BTreeMap<&'a str, Resource<'a>> {
         &self.resources
     }
+}
 
-    /// The runtimes of each plugin that handles an enabled resource. They are
-    /// keyed by the plugin and then by the capability, and have every capability
-    /// that the plugin requires.
+/// A plugin and where to find the capabilities that it requires.
+#[derive(Debug)]
+pub struct ResolvedPlugin<'a> {
+    plugin: &'a Plugin,
+    runtimes: BTreeMap<&'a str, Runtime<'a>>,
+}
+
+impl<'a> ResolvedPlugin<'a> {
     #[must_use]
-    pub fn runtimes(&self) -> &BTreeMap<&'a str, BTreeMap<&'a str, Runtime<'a>>> {
+    pub fn plugin(&self) -> &'a Plugin {
+        self.plugin
+    }
+
+    /// The runtime for each capability that the plugin requires.
+    #[must_use]
+    pub fn runtimes(&self) -> &BTreeMap<&'a str, Runtime<'a>> {
         &self.runtimes
     }
 }
@@ -68,6 +96,7 @@ pub enum Resource<'a> {
 pub struct Runnable<'a> {
     config: &'a config::Resource,
     dependencies: BTreeSet<&'a str>,
+    dependents: BTreeSet<&'a str>,
     params: Map<String, Value>,
     plugin: &'a Plugin,
     provides: BTreeSet<&'a str>,
@@ -84,6 +113,14 @@ impl<'a> Runnable<'a> {
     #[must_use]
     pub fn dependencies(&self) -> &BTreeSet<&'a str> {
         &self.dependencies
+    }
+
+    /// The resources that have this one in their
+    /// [`dependencies`](Self::dependencies). Resources that are skipped for
+    /// another reason are not included.
+    #[must_use]
+    pub fn dependents(&self) -> &BTreeSet<&'a str> {
+        &self.dependents
     }
 
     /// The expanded parameters ready to send to the plugin.
@@ -141,8 +178,7 @@ impl Display for SkipReason<'_> {
 
 /// Resolves the type of every enabled resource and the runtimes of the plugins
 /// that handle them, finds the resources that are known to be skipped, and
-/// expands the parameters of the rest. The result has every resource in
-/// `config`.
+/// expands the parameters of the rest.
 ///
 /// A resource depends on the resources in its `depends-on` and on the ones that
 /// provide the runtimes of its plugin.
@@ -166,7 +202,7 @@ pub fn resolve<'a>(
     config: &'a Config,
     plugins: &'a [Plugin],
     var: impl Fn(&str) -> Option<OsString>,
-) -> Result<Resolution<'a>> {
+) -> Result<ExecutionPlan<'a>> {
     // From here on, a plugin that is not in `plugins` is disabled.
     let plugins: BTreeMap<&str, &Plugin> = plugins
         .iter()
@@ -215,6 +251,8 @@ pub fn resolve<'a>(
     graph.check_cycles()?;
     graph.propagate_skips(&mut skips);
 
+    let dependents = graph.dependents();
+    let mut resolved_plugins = BTreeMap::new();
     let mut resources = BTreeMap::new();
     for (name, resource, plugin) in used {
         if skips.contains_key(name) {
@@ -229,20 +267,34 @@ pub fn resolve<'a>(
         let runnable = Runnable {
             config: resource,
             dependencies: graph.dependencies(name).iter().map(|d| d.name).collect(),
+            dependents: dependents
+                .get(name)
+                .into_iter()
+                .flatten()
+                .map(|(dependent, _)| *dependent)
+                .filter(|dependent| !skips.contains_key(dependent))
+                .collect(),
             params,
             plugin,
             provides: provided_capabilities(resource, Some(plugin)),
         };
         resources.insert(name, Resource::Runnable(runnable));
+        resolved_plugins
+            .entry(plugin.name())
+            .or_insert_with(|| ResolvedPlugin {
+                plugin,
+                runtimes: runtimes.remove(plugin.name()).unwrap_or_default(),
+            });
     }
 
     for (name, reason) in &skips {
         info!(resource = name, %reason, "skipping resource");
     }
     debug!(
+        plugins = resolved_plugins.len(),
         runnable = resources.len(),
         skipped = skips.len(),
-        "resolved resources"
+        "created execution plan"
     );
     resources.extend(
         skips
@@ -250,9 +302,9 @@ pub fn resolve<'a>(
             .map(|(name, reason)| (name, Resource::Skipped(reason))),
     );
 
-    Ok(Resolution {
+    Ok(ExecutionPlan {
+        plugins: resolved_plugins,
         resources,
-        runtimes,
     })
 }
 

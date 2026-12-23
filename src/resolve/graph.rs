@@ -156,7 +156,7 @@ impl<'a> Graph<'a> {
     }
 
     /// Maps each resource to the ones that depend on it and how they do.
-    fn dependents(&self) -> BTreeMap<&'a str, Vec<(&'a str, Dependency<'a>)>> {
+    pub(super) fn dependents(&self) -> BTreeMap<&'a str, Vec<(&'a str, Dependency<'a>)>> {
         let mut dependents: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (&name, dependencies) in &self.0 {
             for &dependency in dependencies {

@@ -763,14 +763,14 @@ fn assert_runtimes(
     dependencies: &[&str],
 ) {
     with_config(data, |config, plugins| {
-        let resolution = resolve(config, plugins, no_env).unwrap();
+        let plan = resolve(config, plugins, no_env).unwrap();
         assert_eq!(
-            resolution.runtimes()[plugin],
-            runtimes.iter().cloned().collect(),
+            plan.plugins()[plugin].runtimes(),
+            &runtimes.iter().cloned().collect::<BTreeMap<_, _>>(),
             "{data}"
         );
-        let Resource::Runnable(r) = &resolution.resources()[resource] else {
-            panic!("unexpected: {resolution:?}");
+        let Resource::Runnable(r) = &plan.resources()[resource] else {
+            panic!("unexpected: {plan:?}");
         };
         assert_eq!(
             r.dependencies(),
@@ -979,9 +979,9 @@ type = "backup.job"
             "EXE" => Some(OsString::from("python3")),
             _ => None,
         };
-        let resolution = resolve(config, plugins, var).unwrap();
+        let plan = resolve(config, plugins, var).unwrap();
         assert_eq!(
-            resolution.runtimes()["backup"]["python"],
+            plan.plugins()["backup"].runtimes()["python"],
             Runtime::Path(PathBuf::from("/home/u/bin/python3"))
         );
     });
@@ -1073,8 +1073,88 @@ type = "backup.job"
 enable = false
 "#;
     with_config(data, |config, plugins| {
-        let runtimes = resolve(config, plugins, no_env).unwrap().runtimes;
-        assert_eq!(runtimes, BTreeMap::from([("file", BTreeMap::new())]));
+        let plan = resolve(config, plugins, no_env).unwrap();
+        assert_eq!(plan.plugins().keys().collect::<Vec<_>>(), [&"file"]);
+        assert!(plan.plugins()["file"].runtimes().is_empty());
+    });
+}
+
+#[test]
+fn plan_connects_runnable_resources_and_their_plugins() {
+    // `off` keeps `link-skipped` and `site` from running, so the plugin `web`
+    // is not needed and they are not dependents of the resources that run.
+    let data = r#"
+[plugins.backup]
+[plugins.file]
+[plugins.python]
+[plugins.web.runtimes]
+node = { path = "/bin/node" }
+
+[resources.job-a]
+type = "backup.job"
+
+[resources.job-b]
+type = "backup.job"
+depends-on = ["job-a", "py"]
+
+[resources.link]
+type = "file.link"
+
+[resources.link-skipped]
+type = "file.link"
+depends-on = ["link", "off"]
+
+[resources.off]
+type = "file.link"
+enable = false
+
+[resources.py]
+type = "python.install"
+depends-on = ["link"]
+
+[resources.site]
+type = "web.site"
+depends-on = ["off"]
+"#;
+    with_config(data, |config, plugins| {
+        let plan = resolve(config, plugins, no_env).unwrap();
+
+        let names: Vec<_> = plan
+            .plugins()
+            .iter()
+            .map(|(name, p)| (*name, p.plugin().name()))
+            .collect();
+        assert_eq!(
+            names,
+            [("backup", "backup"), ("file", "file"), ("python", "python")]
+        );
+        assert_eq!(
+            plan.plugins()["backup"].runtimes(),
+            &BTreeMap::from([("python", Runtime::Resource("py"))])
+        );
+
+        assert_eq!(plan.resources().len(), 7);
+        let edges: Vec<_> = plan
+            .resources()
+            .iter()
+            .filter_map(|(name, resource)| match resource {
+                Resource::Runnable(r) => Some((
+                    *name,
+                    r.dependencies().iter().copied().collect::<Vec<_>>(),
+                    r.dependents().iter().copied().collect::<Vec<_>>(),
+                )),
+                Resource::Skipped(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                ("job-a", vec!["py"], vec!["job-b"]),
+                ("job-b", vec!["job-a", "py"], vec![]),
+                ("link", vec![], vec!["py"]),
+                ("py", vec!["link"], vec!["job-a", "job-b"]),
+            ]
+        );
     });
 }
 
