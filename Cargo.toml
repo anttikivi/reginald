@@ -51,7 +51,7 @@ members = [".", "plugins/echo", "plugins/file", "xtask"]
 default-members = ["."]
 
 [workspace.package]
-rust-version = "1.96.0" # MSRV:5
+rust-version = "1.97.0" # MSRV:5
 
 [workspace.lints.rust]
 unsafe_code = "deny"
